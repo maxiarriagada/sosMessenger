@@ -1731,6 +1731,7 @@ function renderMessages() {
 
 function setTab(tab, updateHash = false) {
   state.tab = tab;
+  document.body.classList.toggle('map-fullscreen', tab === 'map');
   if (tab === 'chat') {
     state.unread = 0;
   }
