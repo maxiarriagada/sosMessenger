@@ -353,6 +353,8 @@ function bindEvents() {
     }
   });
   $('mobBtn')?.addEventListener('click', markMobWaypoint);
+  $('mobCancelConfirm')?.addEventListener('click', deactivateMob);
+  $('mobCancelKeep')?.addEventListener('click', () => closeDialog('mobCancelModal'));
   $('navTargetSelect').addEventListener('change', (event) => {
     state.navTarget = event.target.value || null;
     savePreference('lm_nav_target_v1', state.navTarget);
@@ -2844,17 +2846,7 @@ function markMobWaypoint() {
     state.mobWaypoint && state.navTarget === state.mobWaypoint.id,
   );
   if (mobActive) {
-    if (!window.confirm('¿Desea desactivar MOB?')) {
-      return;
-    }
-    state.navTarget = null;
-    state.navSignature = '';
-    savePreference('lm_nav_target_v1', null);
-    const snapshot = ble.snapshot();
-    renderNavigation(snapshot);
-    renderMap(snapshot);
-    renderTabs();
-    toast('MOB desactivado');
+    openDialog('mobCancelModal');
     return;
   }
   const fix =
@@ -2885,6 +2877,18 @@ function markMobWaypoint() {
   toast(`MOB fijado en ${formatCoords(waypoint)}`);
 }
 
+function deactivateMob() {
+  closeDialog('mobCancelModal');
+  state.navTarget = null;
+  state.navSignature = '';
+  savePreference('lm_nav_target_v1', null);
+  const snapshot = ble.snapshot();
+  renderNavigation(snapshot);
+  renderMap(snapshot);
+  renderTabs();
+  toast('MOB desactivado');
+}
+
 async function installApp() {
   const prompt = state.installPrompt;
   if (!prompt) {
@@ -2903,7 +2907,7 @@ function registerServiceWorker() {
     return;
   }
   navigator.serviceWorker
-    .register('./service-worker.js?v=17', { updateViaCache: 'none' })
+    .register('./service-worker.js?v=18', { updateViaCache: 'none' })
     .catch(() => {});
 }
 

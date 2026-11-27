@@ -1239,6 +1239,14 @@ body.map-fullscreen .map-empty {
   line-height: 1;
 }
 
+.mob-modal {
+  border-color: rgba(61, 220, 151, 0.55);
+}
+
+.mob-modal .modal-card h2 {
+  color: var(--accent);
+}
+
 .modal-card {
   display: grid;
   gap: 12px;
