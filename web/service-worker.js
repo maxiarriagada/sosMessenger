@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lora-messenger-web-v7';
+const CACHE_NAME = 'lora-messenger-web-v8';
 
 const APP_SHELL = [
   './',

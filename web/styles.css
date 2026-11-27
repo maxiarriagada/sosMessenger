@@ -448,6 +448,22 @@ button {
   box-shadow: 0 0 0 5px rgba(255, 107, 107, 0.3), 0 0 14px rgba(255, 107, 107, 0.8);
 }
 
+.map-pin-track {
+  width: 22px;
+  height: 22px;
+  border-width: 3px;
+  background: var(--blue);
+  box-shadow: 0 0 0 5px rgba(90, 169, 255, 0.28), 0 0 14px rgba(90, 169, 255, 0.7);
+}
+
+.map-pin-mob {
+  width: 22px;
+  height: 22px;
+  border-width: 3px;
+  background: var(--accent);
+  box-shadow: 0 0 0 5px rgba(61, 220, 151, 0.28), 0 0 14px rgba(61, 220, 151, 0.7);
+}
+
 .leaflet-container {
   background: var(--surface-2);
   font: inherit;
@@ -841,6 +857,20 @@ button {
   text-transform: uppercase;
 }
 
+.msg-track {
+  border-color: rgba(90, 169, 255, 0.5);
+  background: linear-gradient(150deg, rgba(90, 169, 255, 0.12), rgba(22, 32, 45, 0.96));
+}
+
+.track-pin {
+  color: var(--accent);
+}
+
+.btn-track {
+  justify-self: start;
+  margin-top: 8px;
+}
+
 .empty-state {
   padding: 34px 20px;
   color: var(--muted);
@@ -856,10 +886,10 @@ button {
   left: 50%;
   z-index: 30;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
   width: min(100%, 960px);
-  padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+  padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
   border-top: 1px solid rgba(36, 52, 71, 0.8);
   background: rgba(8, 12, 17, 0.9);
   backdrop-filter: blur(18px);
@@ -874,12 +904,12 @@ button {
   justify-content: center;
   gap: 1px;
   min-height: 52px;
-  padding: 5px 4px;
+  padding: 5px 2px;
   border: 1px solid transparent;
   border-radius: 14px;
   background: transparent;
   color: var(--muted);
-  font-size: 9.5px;
+  font-size: 9px;
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
@@ -908,6 +938,12 @@ button {
 
 .nav-btn-sos:disabled {
   opacity: 0.65;
+}
+
+.nav-btn-mob {
+  border-color: rgba(61, 220, 151, 0.42);
+  background: linear-gradient(135deg, rgba(61, 220, 151, 0.2), rgba(36, 52, 71, 0.9));
+  color: var(--accent);
 }
 
 .nav-btn-sos .nav-icon {
@@ -990,6 +1026,13 @@ button {
   line-height: 1.5;
 }
 
+.track-status {
+  margin: 0;
+  color: var(--accent);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
 .modal-actions {
   display: flex;
   gap: 10px;
@@ -1042,6 +1085,44 @@ button {
   #mapView {
     grid-template-columns: minmax(0, 1.6fr) minmax(260px, 1fr);
     align-items: start;
+  }
+}
+
+@media (orientation: landscape) {
+  .app-shell {
+    padding-right: 78px;
+    padding-bottom: 12px;
+  }
+
+  .bottom-nav {
+    top: 0;
+    right: max(0px, calc((100vw - 960px) / 2));
+    bottom: 0;
+    left: auto;
+    width: 72px;
+    height: 100dvh;
+    padding: 8px 5px calc(8px + env(safe-area-inset-bottom));
+    border-top: 0;
+    border-left: 1px solid rgba(36, 52, 71, 0.8);
+    grid-template-columns: 1fr;
+    grid-template-rows: repeat(5, minmax(0, 1fr));
+    gap: 4px;
+    transform: none;
+  }
+
+  .nav-btn {
+    height: 100%;
+    min-height: 0;
+    padding: 4px 1px;
+    gap: 0;
+    font-size: 8.5px;
+  }
+
+  .toast {
+    right: 84px;
+    bottom: 16px;
+    left: auto;
+    transform: none;
   }
 }
 

@@ -8,9 +8,11 @@ import {
   formatHeading,
   formatMeters,
   formatRelative,
+  formatTrackText,
   normalizeHeading,
   normalizeSigned,
   parseSosText,
+  parseTrackText,
   relativeBearing,
   routeInfo,
 } from '../lm_geo.js';
@@ -117,4 +119,25 @@ test('parseSosText rejects invalid or unrelated messages', () => {
   assert.equal(parseSosText('Mensaje normal'), null);
   assert.equal(parseSosText('SOS · 95,10'), null);
   assert.equal(parseSosText('SOS · -34.6,-181'), null);
+});
+
+test('formatTrackText and parseTrackText roundtrip', () => {
+  const fix = { lat: -34.60372, lon: -58.38159, accuracy: 12.4, altitude: 25.2 };
+  const route = { distance: 1234.6, bearing: 275.4 };
+  const text = formatTrackText('REQ', 4242, fix, route);
+  const parsed = parseTrackText(text);
+  assert.equal(parsed.kind, 'REQ');
+  assert.equal(parsed.reqId, 4242);
+  closeTo(parsed.lat, fix.lat, 0.00001);
+  closeTo(parsed.lon, fix.lon, 0.00001);
+  assert.equal(parsed.accuracy, 12);
+  assert.equal(parsed.altitude, 25);
+  assert.equal(parsed.distance, 1235);
+  assert.equal(parsed.bearing, 275);
+});
+
+test('parseTrackText rejects invalid packets', () => {
+  assert.equal(parseTrackText('Hola'), null);
+  assert.equal(parseTrackText('TRACKREQ 1 95,10 ±2m alt 0m dist 3m brg 4°'), null);
+  assert.equal(parseTrackText('TRACKACK 1 -34.6,-58.4 ±2m alt 0m dist 3m'), null);
 });

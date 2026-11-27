@@ -4,9 +4,12 @@ import {
   bearingDegrees,
   formatDistance,
   formatHeading,
+  formatMeters,
   formatRelative,
+  formatTrackText,
   normalizeHeading,
   parseSosText,
+  parseTrackText,
   relativeBearing,
   routeInfo,
 } from './lm_geo.js';
@@ -34,6 +37,51 @@ function loadSeenSos() {
 function persistSeenSos() {
   try {
     localStorage.setItem(SOS_SEEN_KEY, JSON.stringify([...state.seenSosKeys]));
+  } catch (_) {}
+}
+
+function loadTrackReplied() {
+  try {
+    const decoded = JSON.parse(localStorage.getItem(TRACK_REPLIED_KEY) || '[]');
+    return new Set(Array.isArray(decoded) ? decoded.filter((key) => typeof key === 'string') : []);
+  } catch (_) {
+    return new Set();
+  }
+}
+
+function persistTrackReplied() {
+  try {
+    localStorage.setItem(TRACK_REPLIED_KEY, JSON.stringify([...state.trackReplied]));
+  } catch (_) {}
+}
+
+function loadMobWaypoint() {
+  try {
+    const value = JSON.parse(localStorage.getItem(MOB_WAYPOINT_KEY) || 'null');
+    if (!value || typeof value !== 'object') {
+      return null;
+    }
+    const lat = Number(value.lat);
+    const lon = Number(value.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+      return null;
+    }
+    return {
+      id: typeof value.id === 'string' ? value.id : `mob:${Date.now()}`,
+      lat,
+      lon,
+      accuracy: Number(value.accuracy) || 0,
+      altitude: Number(value.altitude) || 0,
+      createdAt: value.createdAt ? String(value.createdAt) : null,
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+function persistMobWaypoint() {
+  try {
+    localStorage.setItem(MOB_WAYPOINT_KEY, JSON.stringify(state.mobWaypoint));
   } catch (_) {}
 }
 
@@ -75,9 +123,100 @@ function markSosSeen(entry) {
   persistSeenSos();
   renderTabs();
 }
+
+function trackMessageKey(message, parsed) {
+  const sosFrom = parsed.kind === 'REQ' ? message.to : message.from;
+  return `${parsed.reqId}:${sosFrom}`;
+}
+
+function getTrackEntries() {
+  const entries = [];
+  for (const message of chat.messages) {
+    const parsed = parseTrackText(message.text);
+    if (!parsed) {
+      continue;
+    }
+    const sosFrom = parsed.kind === 'REQ' ? message.to : message.from;
+    entries.push({
+      ...parsed,
+      key: trackMessageKey(message, parsed),
+      sosFrom,
+      peerId: message.outgoing ? message.to : message.from,
+      sentAt: message.sentAt,
+      message,
+    });
+  }
+  return entries.sort((a, b) => Date.parse(b.sentAt) - Date.parse(a.sentAt));
+}
+
+function getTrackEntry(key, kind) {
+  return (
+    getTrackEntries().find((entry) => entry.key === key && (!kind || entry.kind === kind)) || null
+  );
+}
+
+function findTrackTargetEntry(id) {
+  const raw = id.startsWith('track:') ? id.slice(6) : '';
+  const split = raw.lastIndexOf(':');
+  const msgId = split === -1 ? null : Number(raw.slice(split + 1));
+  const key = Number.isFinite(msgId) && split !== -1 ? raw.slice(0, split) : raw;
+  const entries = getTrackEntries();
+  if (Number.isFinite(msgId)) {
+    const exact = entries.find((entry) => entry.key === key && entry.message.msgId === msgId);
+    if (exact) {
+      return exact;
+    }
+  }
+  return entries.find((entry) => entry.key === key) || null;
+}
+
+function getOwnSosFix(reqId) {
+  const message = chat.messages.find(
+    (item) => item.outgoing && item.msgId === reqId && parseSosText(item.text),
+  );
+  const parsed = message ? parseSosText(message.text) : null;
+  if (!parsed) {
+    return null;
+  }
+  return {
+    lat: parsed.lat,
+    lon: parsed.lon,
+    accuracy: parsed.accuracy || 0,
+    altitude: parsed.altitude || 0,
+    timestamp: Date.parse(message.sentAt),
+  };
+}
+
+function getFreshTrackFix() {
+  if (
+    state.lastFix &&
+    Number.isFinite(state.lastFix.lat) &&
+    Number.isFinite(state.lastFix.lon) &&
+    Date.now() - state.lastFix.timestamp <= 60000
+  ) {
+    return state.lastFix;
+  }
+  const status = ble.status;
+  if (
+    status?.hasFix &&
+    Number.isFinite(status.lat) &&
+    Number.isFinite(status.lon)
+  ) {
+    return {
+      lat: status.lat,
+      lon: status.lon,
+      accuracy: 0,
+      altitude: Number(status.altitude) || 0,
+      timestamp: Date.now(),
+    };
+  }
+  return null;
+}
 const NODE_STALE_MS = 8000;
 const PEER_STALE_MS = 15000;
 const SOS_SEEN_KEY = 'lm_sos_seen_v1';
+const TRACK_REPLIED_KEY = 'lm_track_replied_v1';
+const MOB_WAYPOINT_KEY = 'lm_mob_waypoint_v1';
 const ble = new LmBle();
 const chat = new LmChatStore();
 const isIos =
@@ -124,6 +263,8 @@ const state = {
   notifySupported: typeof Notification !== 'undefined',
   flushing: false,
   seenSosKeys: loadSeenSos(),
+  trackReplied: loadTrackReplied(),
+  mobWaypoint: loadMobWaypoint(),
   activeSosEntry: null,
   scrollChatTop: false,
 };
@@ -173,6 +314,7 @@ function bindEvents() {
     setWakeLock(event.target.checked);
   });
   $('mapCenterBtn').addEventListener('click', () => centerMap(true));
+  $('mobBtn')?.addEventListener('click', markMobWaypoint);
   $('navTargetSelect').addEventListener('change', (event) => {
     state.navTarget = event.target.value || null;
     savePreference('lm_nav_target_v1', state.navTarget);
@@ -237,7 +379,8 @@ function onIncomingText(event) {
   const message = event.detail;
   const before = chat.count;
   const sos = parseSosText(message.text);
-  if (sos) {
+  const track = parseTrackText(message.text);
+  if (sos || track) {
     state.scrollChatTop = true;
   }
   chat.addIncoming(message);
@@ -249,7 +392,20 @@ function onIncomingText(event) {
     state.unread += 1;
     notifyMessage(message);
   }
-  toast(sos ? `SOS recibido de ${message.from || 'peer'}` : `Mensaje de ${message.from || 'peer'}`);
+  if (sos) {
+    toast(`SOS recibido de ${message.from || 'peer'}`);
+  } else if (track) {
+    toast(
+      track.kind === 'REQ'
+        ? `Trackeo solicitado por ${message.from || 'peer'}`
+        : `Trackeo confirmado por ${message.from || 'peer'}`,
+    );
+    if (track.kind === 'REQ') {
+      respondToTrackRequest(message, track);
+    }
+  } else {
+    toast(`Mensaje de ${message.from || 'peer'}`);
+  }
 }
 
 function onAck(event) {
@@ -296,7 +452,12 @@ function notifyMessage(message) {
     return;
   }
   const from = message.from || 'peer';
-  const title = parseSosText(message.text) ? `SOS de ${from}` : `Mensaje de ${from}`;
+  const track = parseTrackText(message.text);
+  const title = parseSosText(message.text)
+    ? `SOS de ${from}`
+    : track
+      ? `Trackeo ${track.kind === 'REQ' ? 'de' : 'confirmado por'} ${from}`
+      : `Mensaje de ${from}`;
   const options = {
     body: String(message.text ?? '').slice(0, 120),
     tag: `lm-${message.msgId}`,
@@ -807,6 +968,28 @@ function renderPeers(snapshot) {
   }
 }
 
+function sosTargetPosition(entry) {
+  const ack = getTrackEntry(`${entry.message.msgId}:${entry.from}`, 'ACK');
+  if (ack) {
+    return {
+      lat: ack.lat,
+      lon: ack.lon,
+      accuracy: ack.accuracy,
+      altitude: ack.altitude,
+      confirmed: true,
+      ack,
+    };
+  }
+  return {
+    lat: entry.lat,
+    lon: entry.lon,
+    accuracy: entry.accuracy,
+    altitude: entry.altitude,
+    confirmed: false,
+    ack: null,
+  };
+}
+
 function findNavTarget(snapshot) {
   if (!state.navTarget) {
     return null;
@@ -816,15 +999,51 @@ function findNavTarget(snapshot) {
     if (!entry) {
       return null;
     }
-    const age = Date.parse(entry.sentAt);
+    const position = sosTargetPosition(entry);
+    const age = Date.parse(position.ack?.sentAt || entry.sentAt);
     return {
       id: entry.key,
       from: entry.from,
       isSos: true,
+      confirmed: position.confirmed,
+      hasFix: true,
+      lat: position.lat,
+      lon: position.lon,
+      text: entry.text,
+      fixAgeMs: Number.isFinite(age) ? Date.now() - age : null,
+    };
+  }
+  if (state.navTarget.startsWith('track:')) {
+    const entry = findTrackTargetEntry(state.navTarget);
+    if (!entry) {
+      return null;
+    }
+    const age = Date.parse(entry.sentAt);
+    return {
+      id: state.navTarget,
+      from: entry.peerId,
+      isTrack: true,
       hasFix: true,
       lat: entry.lat,
       lon: entry.lon,
-      text: entry.text,
+      text: `TRACK ${entry.reqId}`,
+      fixAgeMs: Number.isFinite(age) ? Date.now() - age : null,
+    };
+  }
+  if (state.navTarget.startsWith('mob:')) {
+    const waypoint = state.mobWaypoint?.id === state.navTarget ? state.mobWaypoint : null;
+    if (!waypoint) {
+      return null;
+    }
+    const age = Date.parse(waypoint.createdAt);
+    return {
+      id: waypoint.id,
+      from: 'MOB',
+      isWaypoint: true,
+      hasFix: true,
+      lat: waypoint.lat,
+      lon: waypoint.lon,
+      text: 'MOB · posición fijada',
       fixAgeMs: Number.isFinite(age) ? Date.now() - age : null,
     };
   }
@@ -835,6 +1054,14 @@ function navOptionLabel(id, peers, origin) {
   if (id.startsWith('sos:')) {
     const entry = getSosEntries().find((item) => item.key === id);
     return entry ? `SOS ${entry.from} · ${formatCoords(entry)}` : 'SOS · sin datos';
+  }
+  if (id.startsWith('track:')) {
+    const entry = findTrackTargetEntry(id);
+    return entry ? `TRACK ${entry.peerId} · ${formatCoords(entry)}` : 'TRACK · sin datos';
+  }
+  if (id.startsWith('mob:')) {
+    const waypoint = state.mobWaypoint?.id === id ? state.mobWaypoint : null;
+    return waypoint ? `MOB · ${formatCoords(waypoint)}` : 'MOB · sin datos';
   }
   const peer = peers.find((item) => item.id === id);
   return peer ? peerOptionLabel(peer, origin) : `LM-${id} · sin datos`;
@@ -890,6 +1117,9 @@ function renderNavigation(snapshot) {
   const peers = (snapshot.peers || []).filter((peer) => peer && peer.id);
   const select = $('navTargetSelect');
   const ids = peers.map((peer) => peer.id);
+  if (state.mobWaypoint?.id && !ids.includes(state.mobWaypoint.id)) {
+    ids.push(state.mobWaypoint.id);
+  }
   if (state.navTarget && !ids.includes(state.navTarget)) {
     ids.unshift(state.navTarget);
   }
@@ -936,12 +1166,20 @@ function renderNavigation(snapshot) {
   }
 
   empty.hidden = true;
-  const label = target.isSos ? `SOS ${target.from}` : `LM-${target.id}`;
-  $('navHint').textContent = targetPosition
-    ? target.isSos
-      ? `${label} · ${formatCoords(targetPosition)}`
-      : `${label} · ${sourceName(target.gpsSource)}`
-    : `${label} · sin fix`;
+  const label = target.isSos
+    ? `SOS ${target.from}`
+    : target.isTrack
+      ? `TRACK ${target.from}`
+      : target.isWaypoint
+        ? 'MOB'
+        : `LM-${target.id}`;
+  $('navHint').textContent = !targetPosition
+    ? `${label} · sin fix`
+    : target.isSos
+      ? `${label} · ${formatCoords(targetPosition)}${target.confirmed ? ' · confirmado' : ''}`
+      : target.isTrack || target.isWaypoint
+        ? `${label} · ${formatCoords(targetPosition)}`
+        : `${label} · ${sourceName(target.gpsSource)}`;
   if (!targetPosition) {
     setBadge($('navBadge'), 'SIN FIX', 'warn');
   } else if (!route.distanceText) {
@@ -961,6 +1199,10 @@ function renderNavigation(snapshot) {
     infoItem('Tu celular', formatCoords(state.lastFix)),
     infoItem('Objetivo', formatCoords(targetPosition)),
     infoItem('Edad fix objetivo', formatFixAge(target.fixAgeMs)),
+    ...(target.isSos
+      ? [infoItem('Confirmación', target.confirmed ? 'Recibida' : 'Pendiente')]
+      : []),
+    ...(target.isWaypoint ? [infoItem('Punto', 'Fijado manualmente')] : []),
   );
   if (!state.lastFix) {
     empty.hidden = false;
@@ -1015,6 +1257,30 @@ function renderMap(snapshot) {
       label: `SOS ${sos.from} · ${formatCoords(sos)}`,
     });
   };
+  const addTrackPoint = (track) => {
+    if (!track?.isTrack || !Number.isFinite(track.lat) || !Number.isFinite(track.lon)) {
+      return;
+    }
+    addPoint({
+      id: track.id,
+      kind: 'track',
+      lat: track.lat,
+      lon: track.lon,
+      label: `TRACK ${track.from} · ${formatCoords(track)}`,
+    });
+  };
+  const addWaypointPoint = (waypoint) => {
+    if (!waypoint?.isWaypoint || !Number.isFinite(waypoint.lat) || !Number.isFinite(waypoint.lon)) {
+      return;
+    }
+    addPoint({
+      id: waypoint.id,
+      kind: 'mob',
+      lat: waypoint.lat,
+      lon: waypoint.lon,
+      label: `MOB · ${formatCoords(waypoint)}`,
+    });
+  };
 
   if (state.lastFix) {
     addPoint({
@@ -1041,6 +1307,10 @@ function renderMap(snapshot) {
   }
   if (target?.isSos) {
     addSosPoint(target);
+  } else if (target?.isTrack) {
+    addTrackPoint(target);
+  } else if (target?.isWaypoint) {
+    addWaypointPoint(target);
   } else {
     addPeerPoint(target);
   }
@@ -1078,7 +1348,15 @@ function renderMap(snapshot) {
   const targetPosition =
     target?.hasFix && Number.isFinite(target.lat) && Number.isFinite(target.lon) ? target : null;
   if (targetPosition) {
-    hintParts.push(target.isSos ? `objetivo SOS ${target.from}` : `objetivo LM-${target.id}`);
+    hintParts.push(
+      target.isSos
+        ? `objetivo SOS ${target.from}${target.confirmed ? ' confirmado' : ''}`
+        : target.isTrack
+          ? `objetivo TRACK ${target.from}`
+          : target.isWaypoint
+            ? 'objetivo MOB fijado'
+            : `objetivo LM-${target.id}`,
+    );
   }
   if (state.showAllNodes) {
     hintParts.push('todos los nodos');
@@ -1133,7 +1411,7 @@ function renderMap(snapshot) {
     if (!state.navLine) {
       state.navLine = L.polyline(latlngs, {
         className: 'nav-line',
-        color: target?.isSos ? '#ff6b6b' : '#5aa9ff',
+        color: target?.isSos ? '#ff6b6b' : target?.isWaypoint ? '#3ddc97' : '#5aa9ff',
         weight: 3,
         opacity: 0.9,
         dashArray: '7 7',
@@ -1289,8 +1567,13 @@ function renderMessages() {
   ];
   for (const message of ordered) {
     const sos = sosByKey.get(sosMessageKey(message));
+    const track = parseTrackText(message.text);
+    const trackKey = track ? trackMessageKey(message, track) : null;
     const item = document.createElement('div');
     item.className = `msg ${message.outgoing ? 'msg-outgoing' : 'msg-incoming'}`;
+    if (track) {
+      item.classList.add('msg-track');
+    }
     if (sos) {
       item.classList.add('msg-sos');
       item.tabIndex = 0;
@@ -1319,13 +1602,45 @@ function renderMessages() {
     const text = document.createElement('div');
     text.className = 'msg-text';
     text.textContent = message.text;
+    const pins = [];
     if (sos) {
       const pin = document.createElement('div');
       pin.className = 'msg-pin';
       pin.textContent = 'SOS · tocá para ver opciones';
-      item.append(meta, pin, text);
-    } else {
-      item.append(meta, text);
+      pins.push(pin);
+    }
+    if (track) {
+      const ack = getTrackEntry(trackKey, 'ACK');
+      const pin = document.createElement('div');
+      pin.className = 'msg-pin track-pin';
+      if (track.kind === 'REQ') {
+        pin.textContent = message.outgoing
+          ? ack
+            ? `TRACKREQ ${track.reqId} · confirmado por ${ack.peerId}`
+            : `TRACKREQ ${track.reqId} · esperando respuesta`
+          : `TRACKREQ ${track.reqId} · ${formatMeters(track.distance)} · ${formatHeading(track.bearing)}`;
+      } else {
+        pin.textContent = `TRACKACK ${track.reqId} · ${formatMeters(track.distance)} · ${formatHeading(track.bearing)}`;
+      }
+      pins.push(pin);
+    }
+    item.append(meta, ...pins, text);
+    if (track && !message.outgoing) {
+      const button = document.createElement('button');
+      button.className = 'btn btn-small btn-track';
+      button.type = 'button';
+      button.textContent = track.kind === 'REQ' ? 'Trackear' : 'Ver en mapa';
+      button.addEventListener('click', () => trackReverse({
+        key: trackKey,
+        msgId: message.msgId,
+        id: `track:${trackKey}:${message.msgId}`,
+        peerId: message.from,
+        lat: track.lat,
+        lon: track.lon,
+        accuracy: track.accuracy,
+        altitude: track.altitude,
+      }));
+      item.append(button);
     }
     if (message.outgoing) {
       const status = document.createElement('div');
@@ -1752,6 +2067,17 @@ function openSosModal(entry) {
     parts.push(`alt ${Math.round(entry.altitude)} m`);
   }
   $('sosModalCoords').textContent = parts.join(' · ');
+  const key = `${entry.message.msgId}:${entry.from}`;
+  const ack = getTrackEntry(key, 'ACK');
+  const req = getTrackEntry(key, 'REQ');
+  const status = $('sosTrackStatus');
+  if (status) {
+    status.textContent = ack
+      ? `Confirmado por ${ack.peerId}: ${formatMeters(ack.distance)} · rumbo ${formatHeading(ack.bearing)}`
+      : req
+        ? 'Trackeo enviado; esperando confirmación del emisor.'
+        : 'Tocá Trackear para pedir la posición actual del emisor.';
+  }
   if (typeof modal.showModal === 'function') {
     modal.showModal();
   } else {
@@ -1759,12 +2085,64 @@ function openSosModal(entry) {
   }
 }
 
-function trackActiveSos() {
-  const entry = state.activeSosEntry;
-  if (!entry) {
+async function respondToTrackRequest(message, parsed) {
+  const key = `${parsed.reqId}:${message.to}`;
+  if (state.trackReplied.has(key)) {
     return;
   }
-  state.navTarget = entry.key;
+  const fix = getFreshTrackFix() || getOwnSosFix(parsed.reqId);
+  if (!fix) {
+    toast('No se pudo confirmar el trackeo: sin posición disponible');
+    return;
+  }
+  state.trackReplied.add(key);
+  persistTrackReplied();
+  const route = routeInfo(fix, parsed, null);
+  if (!Number.isFinite(route.distance)) {
+    return;
+  }
+  await queueText(formatTrackText('ACK', parsed.reqId, fix, route), {
+    broadcast: false,
+    target: message.from,
+    successMessage: `Confirmación de trackeo enviada a ${message.from}`,
+    offlineMessage: 'Confirmación guardada; se enviará al reconectar',
+  });
+}
+
+async function sendTrackRequest(entry) {
+  const key = `${entry.message.msgId}:${entry.from}`;
+  const recent = getTrackEntries().find(
+    (item) =>
+      item.key === key &&
+      item.kind === 'REQ' &&
+      item.outgoing &&
+      Date.now() - Date.parse(item.sentAt) < 60000,
+  );
+  if (recent) {
+    toast('Trackeo ya enviado recientemente');
+    return;
+  }
+  const fix = getFreshTrackFix();
+  if (!fix) {
+    toast('No se pudo obtener tu ubicación para el trackeo');
+    return;
+  }
+  const target = sosTargetPosition(entry);
+  const route = routeInfo(fix, target, null);
+  if (!Number.isFinite(route.distance)) {
+    toast('No se pudo calcular el rumbo al SOS');
+    return;
+  }
+  await queueText(formatTrackText('REQ', entry.message.msgId, fix, route), {
+    broadcast: false,
+    target: entry.from,
+    successMessage: 'Trackeo enviado; esperando confirmación',
+    offlineMessage: 'Trackeo guardado; se enviará al reconectar',
+  });
+}
+
+function focusNavTarget(id) {
+  state.navTarget = id;
   state.navSignature = '';
   savePreference('lm_nav_target_v1', state.navTarget);
   const modal = $('sosModal');
@@ -1780,6 +2158,53 @@ function trackActiveSos() {
     centerMap(true);
     $('mapCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
+}
+
+function trackActiveSos() {
+  const entry = state.activeSosEntry;
+  if (!entry) {
+    return;
+  }
+  sendTrackRequest(entry);
+  focusNavTarget(entry.key);
+}
+
+function trackReverse(entry) {
+  if (!entry) {
+    return;
+  }
+  focusNavTarget(
+    entry.msgId != null ? `track:${entry.key}:${entry.msgId}` : `track:${entry.key}`,
+  );
+}
+
+function markMobWaypoint() {
+  const fix =
+    state.lastFix &&
+    Number.isFinite(state.lastFix.lat) &&
+    Number.isFinite(state.lastFix.lon) &&
+    Date.now() - state.lastFix.timestamp <= 60000
+      ? state.lastFix
+      : null;
+  if (!fix) {
+    toast('Iniciá el GPS y esperá un fix para fijar MOB');
+    if (!state.geoActive) {
+      startGps();
+    }
+    return;
+  }
+  const waypoint = {
+    id: `mob:${Date.now()}`,
+    lat: fix.lat,
+    lon: fix.lon,
+    accuracy: Number(fix.accuracy) || 0,
+    altitude: Number(fix.altitude) || 0,
+    createdAt: new Date().toISOString(),
+  };
+  state.mobWaypoint = waypoint;
+  persistMobWaypoint();
+  focusNavTarget(waypoint.id);
+  toast(`MOB fijado en ${formatCoords(waypoint)}`);
 }
 
 async function installApp() {

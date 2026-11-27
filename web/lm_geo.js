@@ -1,6 +1,8 @@
 const EARTH_RADIUS_M = 6371000;
 const CARDINALS = ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'];
 const SOS_COORDS_RE = /^SOS[\s·:]*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/i;
+const TRACK_RE =
+  /^TRACK(REQ|ACK)\s+(\d+)\s+(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s+±\s*(\d+(?:\.\d+)?)\s*m\s+alt\s+(-?\d+(?:\.\d+)?)\s*m\s+dist\s+(\d+(?:\.\d+)?)\s*m\s+brg\s+(\d+(?:\.\d+)?)\s*°/i;
 
 function toRadians(degrees) {
   return (degrees * Math.PI) / 180;
@@ -136,6 +138,44 @@ export function parseSosText(value) {
     accuracy: accuracyMatch ? Number(accuracyMatch[1]) : null,
     altitude: altitudeMatch ? Number(altitudeMatch[1]) : null,
     clock: clockMatch ? clockMatch[1] : null,
+  };
+}
+
+export function formatTrackText(kind, reqId, fix, route) {
+  const prefix = kind === 'REQ' ? 'TRACKREQ' : 'TRACKACK';
+  const lat = Number(fix.lat).toFixed(5);
+  const lon = Number(fix.lon).toFixed(5);
+  const accuracy = Math.max(0, Math.round(Number(fix.accuracy) || 0));
+  const altitude = Math.round(Number(fix.altitude) || 0);
+  const distance = Math.max(0, Math.round(Number(route.distance) || 0));
+  const bearing = Math.round(normalizeHeading(route.bearing));
+  return `${prefix} ${reqId >>> 0} ${lat},${lon} ±${accuracy}m alt ${altitude}m dist ${distance}m brg ${bearing}°`;
+}
+
+export function parseTrackText(value) {
+  const match = TRACK_RE.exec(String(value ?? ''));
+  if (!match) {
+    return null;
+  }
+  const lat = Number(match[3]);
+  const lon = Number(match[4]);
+  if (
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lon) ||
+    Math.abs(lat) > 90 ||
+    Math.abs(lon) > 180
+  ) {
+    return null;
+  }
+  return {
+    kind: match[1].toUpperCase(),
+    reqId: Number(match[2]) >>> 0,
+    lat,
+    lon,
+    accuracy: Number(match[5]),
+    altitude: Number(match[6]),
+    distance: Number(match[7]),
+    bearing: normalizeHeading(Number(match[8])),
   };
 }
 
