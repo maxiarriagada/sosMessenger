@@ -12,7 +12,7 @@
     <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="./icons/icon-180.png">
     <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
-    <link rel="stylesheet" href="./styles.css?v=16">
+    <link rel="stylesheet" href="./styles.css?v=17">
     <title>LoRa Messenger</title>
   </head>
   <body>
@@ -321,8 +321,28 @@
         </div>
       </div>
     </dialog>
+    <dialog id="sosCountdownModal" class="sos-modal sos-countdown-modal">
+      <div class="modal-card">
+        <h2>Enviando SOS</h2>
+        <p id="sosCountdownValue" class="sos-countdown">3</p>
+        <p class="muted small">Se enviará automáticamente si no cancelás.</p>
+        <div class="modal-actions">
+          <button id="sosCountdownCancel" class="btn" type="button">Cancelar</button>
+        </div>
+      </div>
+    </dialog>
+    <dialog id="sosCancelModal" class="sos-modal">
+      <div class="modal-card">
+        <h2>Cancelar SOS</h2>
+        <p class="muted small">¿Está seguro que desea cancelar SOS?</p>
+        <div class="modal-actions">
+          <button id="sosCancelConfirm" class="btn btn-danger" type="button">Aceptar</button>
+          <button id="sosCancelKeep" class="btn" type="button">Cancelar</button>
+        </div>
+      </div>
+    </dialog>
     <script src="./vendor/leaflet/leaflet.js"></script>
-    <script src="./vendor/protomaps-leaflet/protomaps-leaflet.js?v=16"></script>
-    <script type="module" src="./app.js?v=16"></script>
+    <script src="./vendor/protomaps-leaflet/protomaps-leaflet.js?v=17"></script>
+    <script type="module" src="./app.js?v=17"></script>
   </body>
 </html>

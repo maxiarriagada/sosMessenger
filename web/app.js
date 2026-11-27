@@ -256,6 +256,8 @@ const state = {
   peerSignature: '',
   sending: false,
   sosSending: false,
+  sosActive: false,
+  sosCountdownTimer: null,
   installPrompt: null,
   toastTimer: null,
   renderedChatCount: 0,
@@ -377,7 +379,15 @@ function bindEvents() {
     renderChatMeta();
   });
   $('sendBtn').addEventListener('click', sendText);
-  $('sosBtn')?.addEventListener('click', sendSos);
+  $('sosBtn')?.addEventListener('click', onSosButtonClick);
+  $('sosCountdownCancel')?.addEventListener('click', cancelSos);
+  $('sosCancelConfirm')?.addEventListener('click', cancelSos);
+  $('sosCancelKeep')?.addEventListener('click', () => closeDialog('sosCancelModal'));
+  $('sosCountdownModal')?.addEventListener('close', () => {
+    if (state.sosCountdownTimer) {
+      cancelSos();
+    }
+  });
   $('sosTrackBtn')?.addEventListener('click', trackActiveSos);
   $('sosModalClose')?.addEventListener('click', () => {
     $('sosModal')?.close?.();
@@ -2591,12 +2601,84 @@ function formatSosText(fix) {
   return `SOS · ${lat},${lon} · ±${accuracy} m · alt ${altitude} m · ${formatClock(fix.timestamp)}`;
 }
 
+function openDialog(id) {
+  const dialog = $(id);
+  if (dialog && !dialog.open && typeof dialog.showModal === 'function') {
+    dialog.showModal();
+  }
+}
+
+function closeDialog(id) {
+  const dialog = $(id);
+  if (dialog?.open) {
+    dialog.close();
+  }
+}
+
+function setSosActive(active) {
+  state.sosActive = Boolean(active);
+  const button = $('sosBtn');
+  button?.classList.toggle('nav-btn-sos-active', state.sosActive);
+  button?.setAttribute('aria-label', state.sosActive ? 'Cancelar SOS' : 'Enviar SOS');
+}
+
+function clearSosCountdown() {
+  if (state.sosCountdownTimer) {
+    clearInterval(state.sosCountdownTimer);
+    state.sosCountdownTimer = null;
+  }
+  closeDialog('sosCountdownModal');
+}
+
+function cancelSos() {
+  clearSosCountdown();
+  closeDialog('sosCancelModal');
+  setSosActive(false);
+  toast('SOS cancelado');
+}
+
+function onSosButtonClick() {
+  if (state.sosSending || state.sending || state.flushing) {
+    return;
+  }
+  if (state.sosActive) {
+    openDialog('sosCancelModal');
+    return;
+  }
+  startSosCountdown();
+}
+
+function startSosCountdown() {
+  let remaining = 3;
+  const value = $('sosCountdownValue');
+  if (value) {
+    value.textContent = String(remaining);
+  }
+  setSosActive(true);
+  openDialog('sosCountdownModal');
+  state.sosCountdownTimer = setInterval(() => {
+    remaining -= 1;
+    if (remaining > 0) {
+      if (value) {
+        value.textContent = String(remaining);
+      }
+      return;
+    }
+    clearInterval(state.sosCountdownTimer);
+    state.sosCountdownTimer = null;
+    closeDialog('sosCountdownModal');
+    void sendSos();
+  }, 1000);
+}
+
 async function sendSos() {
   if (state.sosSending || state.sending || state.flushing) {
+    setSosActive(false);
     return;
   }
   const button = $('sosBtn');
   const label = button?.querySelector('.nav-label');
+  let sosQueued = false;
   state.sosSending = true;
   if (button) {
     button.disabled = true;
@@ -2617,6 +2699,7 @@ async function sendSos() {
       successMessage: 'SOS broadcast enviado',
       offlineMessage: 'SOS guardado; se enviará al reconectar',
     });
+    sosQueued = true;
   } finally {
     state.sosSending = false;
     if (button) {
@@ -2626,6 +2709,7 @@ async function sendSos() {
     if (label) {
       label.textContent = 'SOS';
     }
+    setSosActive(sosQueued);
   }
 }
 
@@ -2819,7 +2903,7 @@ function registerServiceWorker() {
     return;
   }
   navigator.serviceWorker
-    .register('./service-worker.js?v=16', { updateViaCache: 'none' })
+    .register('./service-worker.js?v=17', { updateViaCache: 'none' })
     .catch(() => {});
 }
 

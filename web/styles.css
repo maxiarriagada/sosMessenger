@@ -1156,6 +1156,13 @@ body.map-fullscreen .map-empty {
   opacity: 0.65;
 }
 
+.nav-btn-sos-active {
+  border-color: #ff6b6b;
+  background: linear-gradient(135deg, rgba(255, 107, 107, 0.55), rgba(214, 69, 69, 0.34));
+  box-shadow: 0 0 0 1px rgba(255, 107, 107, 0.32), 0 0 18px rgba(255, 107, 107, 0.28);
+  color: #fff3f3;
+}
+
 .nav-btn-mob {
   border-color: rgba(61, 220, 151, 0.42);
   background: linear-gradient(135deg, rgba(61, 220, 151, 0.2), rgba(36, 52, 71, 0.9));
@@ -1217,6 +1224,19 @@ body.map-fullscreen .map-empty {
 .sos-modal::backdrop {
   background: rgba(4, 8, 12, 0.72);
   backdrop-filter: blur(4px);
+}
+
+.sos-countdown-modal .modal-card {
+  justify-items: center;
+  text-align: center;
+}
+
+.sos-countdown {
+  margin: 0;
+  color: var(--danger);
+  font-size: 64px;
+  font-weight: 800;
+  line-height: 1;
 }
 
 .modal-card {
