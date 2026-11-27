@@ -1771,7 +1771,7 @@ function renderMessages() {
 
 function setTab(tab, updateHash = false) {
   state.tab = tab;
-  if (tab !== 'map' && state.offlinePanelOpen) {
+  if (state.offlinePanelOpen) {
     closeOfflinePanel();
   }
   document.body.classList.toggle('map-fullscreen', tab === 'map');
@@ -1820,15 +1820,19 @@ function renderOfflineStatus() {
   if (toggle) {
     toggle.checked = state.offlineMode;
   }
-  const status = $('offlineStatus');
-  if (!status) {
-    return;
-  }
   const records = [...state.offlineRecords.values()];
   const bytes = records.reduce((total, record) => total + (Number(record.meta?.size) || 0), 0);
   const zone = findZone(state.offlineCatalog, state.activeOfflineZone);
   const active = state.offlineMode && zone ? ` · Activo: ${zone.name}` : '';
-  status.textContent = `${records.length} mapa${records.length === 1 ? '' : 's'} descargado${records.length === 1 ? '' : 's'} · ${formatBytes(bytes)}${active}`;
+  const statusText = `${records.length} mapa${records.length === 1 ? '' : 's'} descargado${records.length === 1 ? '' : 's'} · ${formatBytes(bytes)}${active}`;
+  const status = $('offlineStatus');
+  if (status) {
+    status.textContent = statusText;
+  }
+  const cardStatus = $('offlineCardStatus');
+  if (cardStatus) {
+    cardStatus.textContent = statusText;
+  }
   const hint = $('mapHint');
   if (hint) {
     hint.textContent = state.offlineMode && zone
@@ -2815,7 +2819,7 @@ function registerServiceWorker() {
     return;
   }
   navigator.serviceWorker
-    .register('./service-worker.js?v=14', { updateViaCache: 'none' })
+    .register('./service-worker.js?v=15', { updateViaCache: 'none' })
     .catch(() => {});
 }
 

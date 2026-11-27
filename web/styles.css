@@ -1334,7 +1334,7 @@ body.map-fullscreen .map-empty {
     padding: 8px;
   }
 
-  body.map-fullscreen .offline-panel {
+  .offline-panel {
     inset: 8px 80px 8px 8px;
   }
 

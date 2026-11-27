@@ -12,7 +12,7 @@
     <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="./icons/icon-180.png">
     <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
-    <link rel="stylesheet" href="./styles.css?v=14">
+    <link rel="stylesheet" href="./styles.css?v=15">
     <title>LoRa Messenger</title>
   </head>
   <body>
@@ -120,6 +120,18 @@
             <p class="muted small">En segundo plano el navegador puede suspender la ubicación.</p>
           </article>
 
+          <article class="card" id="offlineMapsCard">
+            <div class="card-head">
+              <div>
+                <h2>Mapas offline</h2>
+                <p class="muted small" id="offlineCardStatus">Cargando catálogo...</p>
+              </div>
+            </div>
+            <div class="button-row">
+              <button id="offlineBtn" class="btn" type="button">Descargar mapas</button>
+            </div>
+          </article>
+
           <article class="card">
             <div class="card-head">
               <div>
@@ -153,7 +165,6 @@
                   <input id="showAllNodes" type="checkbox">
                   <span>Ver todos</span>
                 </label>
-                <button id="offlineBtn" class="icon-btn" type="button">Mapas offline</button>
                 <button id="mapCenterBtn" class="icon-btn" type="button">Centrar</button>
               </div>
             </div>
@@ -161,27 +172,6 @@
             <div id="map" class="map" hidden></div>
             <p id="mapAttributionText" class="muted small">© OpenStreetMap contributors · Necesita conexión a Internet.</p>
           </article>
-          <div id="offlinePanel" class="offline-panel" hidden>
-            <div class="offline-head">
-              <div>
-                <h2>Mapas offline</h2>
-                <p id="offlineStatus" class="muted small">Cargando catálogo...</p>
-              </div>
-              <button id="offlineCloseBtn" class="icon-btn" type="button">Cerrar</button>
-            </div>
-            <label class="offline-search">
-              <span>Buscar país o zona</span>
-              <input id="offlineSearch" type="search" autocomplete="off" placeholder="Ejemplo: Argentina, Buenos Aires">
-            </label>
-            <label class="switch-row offline-only">
-              <span>
-                <strong>Usar solo mapas descargados</strong>
-                <small>Cuando esté activo, el mapa no pide tiles a Internet.</small>
-              </span>
-              <input id="offlineToggle" type="checkbox">
-            </label>
-            <div id="offlineCountries" class="offline-countries"></div>
-          </div>
         </section>
 
         <section id="navView" class="view" hidden>
@@ -247,6 +237,28 @@
         </section>
       </main>
 
+      <div id="offlinePanel" class="offline-panel" hidden>
+        <div class="offline-head">
+          <div>
+            <h2>Mapas offline</h2>
+            <p id="offlineStatus" class="muted small">Cargando catálogo...</p>
+          </div>
+          <button id="offlineCloseBtn" class="icon-btn" type="button">Cerrar</button>
+        </div>
+        <label class="offline-search">
+          <span>Buscar país o zona</span>
+          <input id="offlineSearch" type="search" autocomplete="off" placeholder="Ejemplo: Argentina, Buenos Aires">
+        </label>
+        <label class="switch-row offline-only">
+          <span>
+            <strong>Usar solo mapas descargados</strong>
+            <small>Cuando esté activo, el mapa no pide tiles a Internet.</small>
+          </span>
+          <input id="offlineToggle" type="checkbox">
+        </label>
+        <div id="offlineCountries" class="offline-countries"></div>
+      </div>
+
       <nav class="bottom-nav" aria-label="Navegación principal">
         <button id="monitorTab" class="nav-btn active" type="button" data-tab="monitor">
           <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -310,7 +322,7 @@
       </div>
     </dialog>
     <script src="./vendor/leaflet/leaflet.js"></script>
-    <script src="./vendor/protomaps-leaflet/protomaps-leaflet.js?v=14"></script>
-    <script type="module" src="./app.js?v=14"></script>
+    <script src="./vendor/protomaps-leaflet/protomaps-leaflet.js?v=15"></script>
+    <script type="module" src="./app.js?v=15"></script>
   </body>
 </html>
