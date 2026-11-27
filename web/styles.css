@@ -946,6 +946,13 @@ button {
   color: var(--accent);
 }
 
+.nav-btn-mob-active {
+  border-color: var(--accent);
+  background: linear-gradient(135deg, rgba(61, 220, 151, 0.42), rgba(24, 74, 58, 0.95));
+  box-shadow: 0 0 0 1px rgba(61, 220, 151, 0.28), 0 0 16px rgba(61, 220, 151, 0.2);
+  color: #eafff5;
+}
+
 .nav-btn-sos .nav-icon {
   fill: rgba(255, 107, 107, 0.16);
   stroke: #ff6b6b;

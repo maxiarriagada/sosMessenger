@@ -1579,7 +1579,12 @@ function renderChatMeta() {
 function renderTabs() {
   $('monitorTab').classList.toggle('active', state.tab === 'monitor');
   $('mapTab')?.classList.toggle('active', state.tab === 'map');
-  $('chatTab').classList.toggle('active', state.tab === 'chat');
+  $('chatTab')?.classList.toggle('active', state.tab === 'chat');
+  const mobActive = Boolean(
+    state.mobWaypoint && state.navTarget === state.mobWaypoint.id,
+  );
+  $('mobBtn')?.classList.toggle('nav-btn-mob-active', mobActive);
+  $('mobBtn')?.setAttribute('aria-pressed', String(mobActive));
   const sosAlert = currentSosAlert();
   $('chatTab')?.classList.toggle('nav-btn-chat-alert', Boolean(sosAlert));
   const badge = $('chatBadge');
@@ -2281,6 +2286,23 @@ function trackReverse(entry) {
 }
 
 function markMobWaypoint() {
+  const mobActive = Boolean(
+    state.mobWaypoint && state.navTarget === state.mobWaypoint.id,
+  );
+  if (mobActive) {
+    if (!window.confirm('¿Desea desactivar MOB?')) {
+      return;
+    }
+    state.navTarget = null;
+    state.navSignature = '';
+    savePreference('lm_nav_target_v1', null);
+    const snapshot = ble.snapshot();
+    renderNavigation(snapshot);
+    renderMap(snapshot);
+    renderTabs();
+    toast('MOB desactivado');
+    return;
+  }
   const fix =
     state.lastFix &&
     Number.isFinite(state.lastFix.lat) &&

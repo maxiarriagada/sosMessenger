@@ -1,11 +1,11 @@
-const CACHE_NAME = 'lora-messenger-web-v9';
+const CACHE_NAME = 'lora-messenger-web-v10';
 
 const APP_SHELL = [
   './',
   './index.html',
-  './index.html?v=7',
-  './styles.css?v=7',
-  './app.js?v=7',
+  './index.html?v=10',
+  './styles.css?v=10',
+  './app.js?v=10',
   './lm_ble.js',
   './lm_chat_store.js',
   './lm_geo.js',
