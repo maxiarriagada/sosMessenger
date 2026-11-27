@@ -875,7 +875,25 @@
         {
           "id": "ARG-buenos-aires",
           "name": "Buenos Aires",
-          "available": false
+          "center": [
+            -59.5,
+            -37.5
+          ],
+          "bbox": [
+            -62.3,
+            -40.5,
+            -56.7,
+            -34.5
+          ],
+          "zoom": 14,
+          "available": true,
+          "file": "maps/argentina/buenos-aires-z14.pmtiles",
+          "size": 70034534,
+          "sha256": "0dace50dd2ac19a91c6fe860de8038b60c50482baeb67fc6c3de1768d7f44e6d",
+          "version": "20261127",
+          "basemap": "4.15.2",
+          "maxZoom": 14,
+          "attribution": "© OpenStreetMap contributors · Protomaps"
         },
         {
           "id": "ARG-catamarca",

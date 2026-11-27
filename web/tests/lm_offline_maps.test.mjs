@@ -18,15 +18,26 @@ test('offline catalog is valid', () => {
   assert.ok(catalog.countries.every((country) => country.zones.length > 0));
 });
 
-test('pilot zone is available with complete metadata', () => {
+test('available zones have complete metadata', () => {
   const zones = availableZones(catalog);
-  assert.equal(zones.length, 1);
-  const zone = zones[0];
-  assert.equal(zone.id, 'ARG-caba-amba-z14');
-  assert.equal(zone.file, 'maps/argentina/caba-amba-z14.pmtiles');
-  assert.equal(zone.maxZoom, 14);
-  assert.equal(zone.size, 11668335);
-  assert.match(zone.sha256, /^[0-9a-f]{64}$/);
+  assert.equal(zones.length, 2);
+
+  const caba = zones.find((zone) => zone.id === 'ARG-caba-amba-z14');
+  assert.ok(caba);
+  assert.equal(caba.file, 'maps/argentina/caba-amba-z14.pmtiles');
+  assert.equal(caba.maxZoom, 14);
+  assert.equal(caba.size, 11668335);
+  assert.match(caba.sha256, /^[0-9a-f]{64}$/);
+
+  const buenosAires = zones.find((zone) => zone.id === 'ARG-buenos-aires');
+  assert.ok(buenosAires);
+  assert.equal(buenosAires.file, 'maps/argentina/buenos-aires-z14.pmtiles');
+  assert.equal(buenosAires.maxZoom, 14);
+  assert.equal(buenosAires.size, 70034534);
+  assert.equal(
+    buenosAires.sha256,
+    '0dace50dd2ac19a91c6fe860de8038b60c50482baeb67fc6c3de1768d7f44e6d',
+  );
 });
 
 test('findZone includes country data', () => {

@@ -2819,7 +2819,7 @@ function registerServiceWorker() {
     return;
   }
   navigator.serviceWorker
-    .register('./service-worker.js?v=15', { updateViaCache: 'none' })
+    .register('./service-worker.js?v=16', { updateViaCache: 'none' })
     .catch(() => {});
 }
 

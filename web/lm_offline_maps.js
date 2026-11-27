@@ -1,6 +1,6 @@
 export const OFFLINE_MODE_KEY = 'lm_offline_mode_v1';
 export const ACTIVE_REGION_KEY = 'lm_offline_region_v1';
-export const CATALOG_URL = './maps/catalog.json?v=15';
+export const CATALOG_URL = './maps/catalog.json?v=16';
 
 const DB_NAME = 'lm_offline_maps_v1';
 const STORE = 'regions';
