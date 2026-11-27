@@ -22,6 +22,20 @@ import {
   sourceName,
   utf8Length,
 } from './lm_packets.js';
+import {
+  ACTIVE_REGION_KEY,
+  OFFLINE_MODE_KEY,
+  availableZones,
+  deleteRegion,
+  downloadRegion,
+  findZone,
+  formatBytes,
+  getRegion,
+  listRegions,
+  loadCatalog,
+  normalizeText,
+  zoneBounds,
+} from './lm_offline_maps.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -256,6 +270,17 @@ const state = {
   mapMarkers: new Map(),
   mapPoints: [],
   mapHasCentered: false,
+  onlineLayer: null,
+  offlineLayer: null,
+  offlineUrl: null,
+  offlineAttribution: null,
+  offlineCatalog: null,
+  offlineRecords: new Map(),
+  offlineMode: loadPreference(OFFLINE_MODE_KEY, false),
+  activeOfflineZone: loadPreference(ACTIVE_REGION_KEY, null),
+  offlinePanelOpen: false,
+  offlineDownload: null,
+  pendingOfflineFit: false,
   navTarget: loadPreference('lm_nav_target_v1', null),
   showAllNodes: loadPreference('lm_show_all_nodes_v1', false),
   wakeLockEnabled: loadPreference('lm_wake_lock_v1', false),
@@ -288,6 +313,7 @@ function init() {
   render();
   renderMessages();
   restoreSession();
+  initOfflineMaps();
   if (location.hash === '#map') {
     setTab('map');
   } else if (location.hash === '#rumbo') {
@@ -315,6 +341,15 @@ function bindEvents() {
     setWakeLock(event.target.checked);
   });
   $('mapCenterBtn').addEventListener('click', () => centerMap(true));
+  $('offlineBtn')?.addEventListener('click', openOfflinePanel);
+  $('offlineCloseBtn')?.addEventListener('click', closeOfflinePanel);
+  $('offlineSearch')?.addEventListener('input', () => renderOfflineCatalog());
+  $('offlineToggle')?.addEventListener('change', onOfflineToggle);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && state.offlinePanelOpen) {
+      closeOfflinePanel();
+    }
+  });
   $('mobBtn')?.addEventListener('click', markMobWaypoint);
   $('navTargetSelect').addEventListener('change', (event) => {
     state.navTarget = event.target.value || null;
@@ -1494,12 +1529,17 @@ function ensureMap() {
     attributionControl: true,
     worldCopyJump: true,
   });
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  state.onlineLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
     attribution: '&copy; OpenStreetMap contributors',
   }).addTo(map);
   map.setView([0, 0], 2);
   state.map = map;
+  applyBasemap();
+  if (state.pendingOfflineFit) {
+    state.pendingOfflineFit = false;
+    fitOfflineZone();
+  }
   return map;
 }
 
@@ -1731,6 +1771,9 @@ function renderMessages() {
 
 function setTab(tab, updateHash = false) {
   state.tab = tab;
+  if (tab !== 'map' && state.offlinePanelOpen) {
+    closeOfflinePanel();
+  }
   document.body.classList.toggle('map-fullscreen', tab === 'map');
   if (tab === 'chat') {
     state.unread = 0;
@@ -1761,11 +1804,429 @@ function setTab(tab, updateHash = false) {
     requestAnimationFrame(() => {
       state.map?.invalidateSize();
       if (tab === 'map') {
-        centerMap(true);
+        if (state.offlineMode && state.activeOfflineZone) {
+          fitOfflineZone();
+        } else {
+          centerMap(true);
+        }
       }
     });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
+}
+
+function renderOfflineStatus() {
+  const toggle = $('offlineToggle');
+  if (toggle) {
+    toggle.checked = state.offlineMode;
+  }
+  const status = $('offlineStatus');
+  if (!status) {
+    return;
+  }
+  const records = [...state.offlineRecords.values()];
+  const bytes = records.reduce((total, record) => total + (Number(record.meta?.size) || 0), 0);
+  const zone = findZone(state.offlineCatalog, state.activeOfflineZone);
+  const active = state.offlineMode && zone ? ` · Activo: ${zone.name}` : '';
+  status.textContent = `${records.length} mapa${records.length === 1 ? '' : 's'} descargado${records.length === 1 ? '' : 's'} · ${formatBytes(bytes)}${active}`;
+  const hint = $('mapHint');
+  if (hint) {
+    hint.textContent = state.offlineMode && zone
+      ? `Mapa offline: ${zone.name}`
+      : 'Activá el GPS del teléfono o conectá un nodo con fix.';
+  }
+  const attribution = $('mapAttributionText');
+  if (attribution) {
+    attribution.textContent = state.offlineMode && zone
+      ? `${zone.attribution || '© OpenStreetMap contributors · Protomaps'} · Sin conexión requerida`
+      : '© OpenStreetMap contributors · Necesita conexión a Internet.';
+  }
+}
+
+function openOfflinePanel() {
+  const panel = $('offlinePanel');
+  if (!panel) {
+    return;
+  }
+  state.offlinePanelOpen = true;
+  panel.hidden = false;
+  renderOfflineStatus();
+  renderOfflineCatalog();
+}
+
+function closeOfflinePanel() {
+  const panel = $('offlinePanel');
+  if (!panel) {
+    return;
+  }
+  state.offlinePanelOpen = false;
+  panel.hidden = true;
+}
+
+function offlineButton(label, handler, disabled = false) {
+  const button = document.createElement('button');
+  button.className = 'icon-btn';
+  button.type = 'button';
+  button.textContent = label;
+  button.disabled = disabled;
+  button.addEventListener('click', handler);
+  return button;
+}
+
+function renderOfflineCatalog() {
+  const container = $('offlineCountries');
+  if (!container) {
+    return;
+  }
+  clear(container);
+  if (!state.offlineCatalog || !Array.isArray(state.offlineCatalog.countries)) {
+    const empty = document.createElement('p');
+    empty.className = 'offline-empty';
+    empty.textContent = 'Catálogo no disponible.';
+    container.append(empty);
+    return;
+  }
+  const filter = normalizeText($('offlineSearch')?.value || '');
+  let shown = 0;
+  for (const country of state.offlineCatalog.countries) {
+    const zones = Array.isArray(country.zones) ? country.zones : [];
+    const countryMatch = normalizeText(country.nameEs || country.name).includes(filter);
+    if (filter && !countryMatch && !zones.some((zone) => normalizeText(zone.name).includes(filter))) {
+      continue;
+    }
+    shown += 1;
+    const zoneFilter = countryMatch ? '' : filter;
+    const details = document.createElement('details');
+    details.className = 'offline-country';
+    if (filter) {
+      details.open = true;
+    }
+    const summary = document.createElement('summary');
+    const title = document.createElement('span');
+    title.textContent = country.nameEs || country.name;
+    const count = document.createElement('span');
+    count.className = 'offline-country-count';
+    const available = zones.filter((zone) => zone.available).length;
+    const downloaded = zones.filter((zone) => state.offlineRecords.has(zone.id)).length;
+    count.textContent = downloaded
+      ? `${downloaded}/${available || zones.length} descarg.`
+      : available
+        ? `${available} disp.`
+        : `${zones.length} zonas`;
+    summary.append(title, count);
+    const list = document.createElement('div');
+    list.className = 'offline-zones';
+    details.append(summary, list);
+    details.addEventListener('toggle', () => {
+      if (details.open) {
+        renderOfflineZones(list, country, zoneFilter);
+      }
+    });
+    if (filter) {
+      renderOfflineZones(list, country, zoneFilter);
+    }
+    container.append(details);
+  }
+  if (shown === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'offline-empty';
+    empty.textContent = 'Sin resultados.';
+    container.append(empty);
+  }
+}
+
+function renderOfflineZones(container, country, filter = '') {
+  clear(container);
+  let shown = 0;
+  for (const zone of country.zones || []) {
+    if (filter && !normalizeText(zone.name).includes(filter)) {
+      continue;
+    }
+    shown += 1;
+    const row = document.createElement('div');
+    row.className = 'offline-zone';
+    const info = document.createElement('div');
+    info.className = 'offline-zone-info';
+    const name = document.createElement('strong');
+    name.textContent = zone.name;
+    const meta = document.createElement('small');
+    const record = state.offlineRecords.get(zone.id);
+    const downloading = state.offlineDownload?.zoneId === zone.id;
+    if (downloading) {
+      meta.textContent = 'Descargando...';
+    } else if (record) {
+      meta.textContent = `Descargado · ${formatBytes(record.meta?.size || zone.size || 0)}`;
+    } else if (zone.available) {
+      meta.textContent = `${formatBytes(zone.size || 0)} · hasta z${zone.maxZoom ?? zone.zoom ?? '?'}`;
+    } else {
+      meta.textContent = 'No disponible todavía';
+    }
+    info.append(name, meta);
+    if (downloading) {
+      const progress = document.createElement('div');
+      progress.className = 'offline-progress';
+      progress.dataset.progress = zone.id;
+      const bar = document.createElement('span');
+      progress.append(bar);
+      meta.dataset.progressLabel = zone.id;
+      info.append(progress);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'offline-zone-actions';
+    if (zone.available) {
+      if (downloading) {
+        actions.append(
+          offlineButton('Cancelar', () => state.offlineDownload?.controller.abort()),
+        );
+      } else if (record) {
+        const active = state.activeOfflineZone === zone.id && state.offlineMode;
+        actions.append(
+          offlineButton(active ? 'Activo' : 'Usar', () => activateOfflineZone(zone.id), active),
+          offlineButton('Borrar', () => deleteOfflineZone(zone)),
+        );
+      } else {
+        actions.append(offlineButton('Descargar', () => downloadOfflineZone(zone)));
+      }
+    } else {
+      const badge = document.createElement('span');
+      badge.className = 'badge badge-muted';
+      badge.textContent = 'Pronto';
+      actions.append(badge);
+    }
+    row.append(info, actions);
+    container.append(row);
+  }
+  if (shown === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'offline-empty';
+    empty.textContent = 'Sin zonas para este filtro.';
+    container.append(empty);
+  }
+}
+
+function findFirstDownloadedZone() {
+  return availableZones(state.offlineCatalog).find((zone) => state.offlineRecords.has(zone.id))?.id || null;
+}
+
+async function initOfflineMaps() {
+  try {
+    state.offlineCatalog = await loadCatalog();
+  } catch (_) {
+    state.offlineCatalog = { countries: [] };
+    if (state.offlineMode) {
+      state.offlineMode = false;
+      savePreference(OFFLINE_MODE_KEY, false);
+    }
+    renderOfflineStatus();
+    renderOfflineCatalog();
+    return;
+  }
+  try {
+    const records = await listRegions();
+    state.offlineRecords = new Map(records.map((record) => [record.id, record]));
+  } catch (_) {
+    toast('No se pudieron leer los mapas descargados');
+  }
+  let active = state.activeOfflineZone;
+  if (!active || !state.offlineRecords.has(active)) {
+    active = findFirstDownloadedZone();
+  }
+  state.activeOfflineZone = active;
+  savePreference(ACTIVE_REGION_KEY, active);
+  if (state.offlineMode && active) {
+    await activateOfflineZone(active, { fit: false });
+  } else if (state.offlineMode && !active) {
+    state.offlineMode = false;
+    savePreference(OFFLINE_MODE_KEY, false);
+  }
+  renderOfflineStatus();
+  renderOfflineCatalog();
+}
+
+async function activateOfflineZone(zoneId, { setMode = true, fit = true } = {}) {
+  const stored = state.offlineRecords.get(zoneId) || await getRegion(zoneId);
+  if (!stored?.blob) {
+    toast('Ese mapa no está descargado');
+    return;
+  }
+  state.offlineUrl = `./offline/${encodeURIComponent(zoneId)}.pmtiles`;
+  state.offlineRecords.set(zoneId, {
+    id: zoneId,
+    meta: stored.meta || state.offlineRecords.get(zoneId)?.meta || {},
+  });
+  state.activeOfflineZone = zoneId;
+  savePreference(ACTIVE_REGION_KEY, zoneId);
+  if (setMode) {
+    state.offlineMode = true;
+    savePreference(OFFLINE_MODE_KEY, true);
+  }
+  if (state.map) {
+    applyBasemap();
+    if (fit) {
+      fitOfflineZone();
+    }
+  } else if (fit) {
+    state.pendingOfflineFit = true;
+  }
+  renderOfflineStatus();
+  renderOfflineCatalog();
+}
+
+function updateMapAttribution() {
+  const map = state.map;
+  if (!map?.attributionControl) {
+    return;
+  }
+  if (state.offlineAttribution) {
+    map.attributionControl.removeAttribution(state.offlineAttribution);
+    state.offlineAttribution = null;
+  }
+  if (state.offlineMode && state.offlineUrl && window.protomapsL?.leafletLayer) {
+    state.offlineAttribution = '&copy; OpenStreetMap contributors · Protomaps';
+    map.attributionControl.addAttribution(state.offlineAttribution);
+  }
+}
+
+function applyBasemap() {
+  const map = state.map;
+  if (!map) {
+    return;
+  }
+  if (state.offlineLayer) {
+    map.removeLayer(state.offlineLayer);
+    state.offlineLayer = null;
+  }
+  if (state.onlineLayer) {
+    map.removeLayer(state.onlineLayer);
+  }
+  if (state.offlineMode && state.offlineUrl && window.protomapsL?.leafletLayer) {
+    state.offlineLayer = window.protomapsL.leafletLayer({
+      url: state.offlineUrl,
+      flavor: 'light',
+      lang: 'es',
+    });
+    state.offlineLayer.addTo(map);
+  } else if (state.onlineLayer) {
+    state.onlineLayer.addTo(map);
+  }
+  updateMapAttribution();
+  map.invalidateSize();
+}
+
+function fitOfflineZone() {
+  const zone = findZone(state.offlineCatalog, state.activeOfflineZone);
+  const bounds = zoneBounds(zone);
+  if (!state.map || !bounds) {
+    return;
+  }
+  state.map.fitBounds(bounds, {
+    padding: [12, 12],
+    maxZoom: zone.maxZoom || zone.zoom || 14,
+  });
+}
+
+async function onOfflineToggle(event) {
+  const enabled = event.target.checked;
+  if (!enabled) {
+    state.offlineMode = false;
+    savePreference(OFFLINE_MODE_KEY, false);
+    applyBasemap();
+    renderOfflineStatus();
+    renderOfflineCatalog();
+    return;
+  }
+  let zoneId = state.activeOfflineZone;
+  if (!zoneId || !state.offlineRecords.has(zoneId)) {
+    zoneId = findFirstDownloadedZone();
+  }
+  if (!zoneId) {
+    event.target.checked = false;
+    toast('Descargá un mapa antes de activar el modo offline');
+    return;
+  }
+  await activateOfflineZone(zoneId);
+}
+
+function updateOfflineProgress(zoneId, loaded, total) {
+  const container = $('offlineCountries');
+  if (!container) {
+    return;
+  }
+  const percent = total > 0 ? Math.min(100, Math.max(0, Math.round((loaded / total) * 100))) : 0;
+  for (const node of container.querySelectorAll('[data-progress]')) {
+    if (node.dataset.progress !== zoneId) {
+      continue;
+    }
+    const bar = node.firstElementChild;
+    if (bar) {
+      bar.style.width = `${percent}%`;
+    }
+    node.title = `${formatBytes(loaded)} / ${formatBytes(total)}`;
+  }
+  for (const node of container.querySelectorAll('[data-progress-label]')) {
+    if (node.dataset.progressLabel === zoneId) {
+      node.textContent = `Descargando... ${formatBytes(loaded)} / ${formatBytes(total)}`;
+    }
+  }
+}
+
+async function downloadOfflineZone(zone) {
+  if (state.offlineDownload) {
+    toast('Ya hay una descarga en curso');
+    return;
+  }
+  const controller = new AbortController();
+  state.offlineDownload = { zoneId: zone.id, controller };
+  renderOfflineCatalog();
+  try {
+    await downloadRegion(zone, {
+      signal: controller.signal,
+      onProgress: (loaded, total) => updateOfflineProgress(zone.id, loaded, total),
+    });
+    state.offlineRecords.set(zone.id, {
+      id: zone.id,
+      meta: { ...zone, downloadedAt: new Date().toISOString() },
+    });
+    toast('Mapa offline descargado');
+    await activateOfflineZone(zone.id);
+  } catch (error) {
+    if (error?.name !== 'AbortError') {
+      toast(error?.message || 'No se pudo descargar el mapa');
+    }
+  } finally {
+    state.offlineDownload = null;
+    renderOfflineStatus();
+    renderOfflineCatalog();
+  }
+}
+
+async function deleteOfflineZone(zone) {
+  if (!window.confirm(`¿Borrar ${zone.name} del teléfono?`)) {
+    return;
+  }
+  try {
+    await deleteRegion(zone.id);
+  } catch (_) {
+    toast('No se pudo borrar el mapa');
+    return;
+  }
+  state.offlineRecords.delete(zone.id);
+  if (state.activeOfflineZone === zone.id) {
+    state.offlineUrl = null;
+    const next = findFirstDownloadedZone();
+    if (next) {
+      await activateOfflineZone(next);
+    } else {
+      state.activeOfflineZone = null;
+      state.offlineMode = false;
+      savePreference(ACTIVE_REGION_KEY, null);
+      savePreference(OFFLINE_MODE_KEY, false);
+      applyBasemap();
+    }
+  }
+  toast('Mapa borrado');
+  renderOfflineStatus();
+  renderOfflineCatalog();
 }
 
 function toggleGps() {
@@ -2354,7 +2815,7 @@ function registerServiceWorker() {
     return;
   }
   navigator.serviceWorker
-    .register('./service-worker.js?v=7', { updateViaCache: 'none' })
+    .register('./service-worker.js?v=13', { updateViaCache: 'none' })
     .catch(() => {});
 }
 

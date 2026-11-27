@@ -1,23 +1,114 @@
-const CACHE_NAME = 'lora-messenger-web-v12';
+const CACHE_NAME = 'lora-messenger-web-v13';
 
 const APP_SHELL = [
   './',
   './index.html',
-  './index.html?v=12',
-  './styles.css?v=12',
-  './app.js?v=12',
+  './index.html?v=13',
+  './styles.css?v=13',
+  './app.js?v=13',
   './lm_ble.js',
   './lm_chat_store.js',
   './lm_geo.js',
+  './lm_offline_maps.js',
   './lm_packets.js',
+  './maps/catalog.json?v=13',
   './vendor/leaflet/leaflet.js',
   './vendor/leaflet/leaflet.css',
+  './vendor/protomaps-leaflet/protomaps-leaflet.js?v=13',
   './manifest.webmanifest',
   './icons/icon.svg',
   './icons/icon-180.png',
   './icons/icon-192.png',
   './icons/icon-512.png',
 ];
+
+const OFFLINE_DB_NAME = 'lm_offline_maps_v1';
+const OFFLINE_STORE = 'regions';
+
+function openOfflineDb() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(OFFLINE_DB_NAME, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(OFFLINE_STORE)) {
+        db.createObjectStore(OFFLINE_STORE, { keyPath: 'id' });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('No se pudo abrir IndexedDB'));
+  });
+}
+
+async function readOfflineBlob(zoneId) {
+  const db = await openOfflineDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(OFFLINE_STORE, 'readonly');
+    const request = tx.objectStore(OFFLINE_STORE).get(zoneId);
+    request.onsuccess = () => resolve(request.result?.blob || null);
+    request.onerror = () => reject(request.error || new Error('No se pudo leer el mapa'));
+    tx.oncomplete = () => db.close();
+  });
+}
+
+function parseRangeHeader(value, size) {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(String(value || '').trim());
+  if (!match || (!match[1] && !match[2])) {
+    return null;
+  }
+  if (!match[1]) {
+    const suffix = Number(match[2]);
+    if (!Number.isFinite(suffix) || suffix <= 0) {
+      return null;
+    }
+    return { start: Math.max(0, size - suffix), end: size - 1 };
+  }
+  const start = Number(match[1]);
+  const end = match[2] ? Number(match[2]) : size - 1;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) {
+    return null;
+  }
+  return { start, end: Math.min(end, size - 1) };
+}
+
+async function serveOfflineMap(request, zoneId) {
+  let blob;
+  try {
+    blob = await readOfflineBlob(zoneId);
+  } catch (_) {
+    return new Response('No se pudo leer el mapa', { status: 500 });
+  }
+  if (!blob) {
+    return new Response('Mapa no descargado', { status: 404 });
+  }
+  if (blob.size === 0) {
+    return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */0`, 'Accept-Ranges': 'bytes' } });
+  }
+  const range = parseRangeHeader(request.headers.get('range'), blob.size);
+  if (!range) {
+    return new Response(blob, {
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'Accept-Ranges': 'bytes',
+        'Content-Length': String(blob.size),
+      },
+    });
+  }
+  if (range.start >= blob.size) {
+    return new Response(null, {
+      status: 416,
+      headers: { 'Content-Range': `bytes */${blob.size}`, 'Accept-Ranges': 'bytes' },
+    });
+  }
+  return new Response(blob.slice(range.start, range.end + 1), {
+    status: 206,
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'Accept-Ranges': 'bytes',
+      'Content-Length': String(range.end - range.start + 1),
+      'Content-Range': `bytes ${range.start}-${range.end}/${blob.size}`,
+    },
+  });
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -49,6 +140,14 @@ self.addEventListener('fetch', (event) => {
   }
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) {
+    return;
+  }
+  if (url.pathname.includes('/offline/') && url.pathname.endsWith('.pmtiles')) {
+    const zoneId = decodeURIComponent(url.pathname.split('/').pop().slice(0, -8));
+    event.respondWith(serveOfflineMap(event.request, zoneId));
+    return;
+  }
+  if (url.pathname.endsWith('.pmtiles')) {
     return;
   }
   event.respondWith(

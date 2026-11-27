@@ -12,7 +12,7 @@
     <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="./icons/icon-180.png">
     <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
-    <link rel="stylesheet" href="./styles.css?v=12">
+    <link rel="stylesheet" href="./styles.css?v=13">
     <title>LoRa Messenger</title>
   </head>
   <body>
@@ -153,13 +153,35 @@
                   <input id="showAllNodes" type="checkbox">
                   <span>Ver todos</span>
                 </label>
+                <button id="offlineBtn" class="icon-btn" type="button">Mapas offline</button>
                 <button id="mapCenterBtn" class="icon-btn" type="button">Centrar</button>
               </div>
             </div>
             <div id="mapEmpty" class="map-empty">Todavía no hay posiciones para mostrar.</div>
             <div id="map" class="map" hidden></div>
-            <p class="muted small">© OpenStreetMap contributors · Necesita conexión a Internet.</p>
+            <p id="mapAttributionText" class="muted small">© OpenStreetMap contributors · Necesita conexión a Internet.</p>
           </article>
+          <div id="offlinePanel" class="offline-panel" hidden>
+            <div class="offline-head">
+              <div>
+                <h2>Mapas offline</h2>
+                <p id="offlineStatus" class="muted small">Cargando catálogo...</p>
+              </div>
+              <button id="offlineCloseBtn" class="icon-btn" type="button">Cerrar</button>
+            </div>
+            <label class="offline-search">
+              <span>Buscar país o zona</span>
+              <input id="offlineSearch" type="search" autocomplete="off" placeholder="Ejemplo: Argentina, Buenos Aires">
+            </label>
+            <label class="switch-row offline-only">
+              <span>
+                <strong>Usar solo mapas descargados</strong>
+                <small>Cuando esté activo, el mapa no pide tiles a Internet.</small>
+              </span>
+              <input id="offlineToggle" type="checkbox">
+            </label>
+            <div id="offlineCountries" class="offline-countries"></div>
+          </div>
         </section>
 
         <section id="navView" class="view" hidden>
@@ -288,6 +310,7 @@
       </div>
     </dialog>
     <script src="./vendor/leaflet/leaflet.js"></script>
-    <script type="module" src="./app.js?v=12"></script>
+    <script src="./vendor/protomaps-leaflet/protomaps-leaflet.js?v=13"></script>
+    <script type="module" src="./app.js?v=13"></script>
   </body>
 </html>
