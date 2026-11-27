@@ -228,6 +228,8 @@ const state = {
   grantedDevices: [],
   geoWatchId: null,
   geoActive: false,
+  autoConnectNode: loadPreference('lm_ble_autoconnect_v1', false),
+  lastBleDeviceId: loadPreference('lm_ble_device_id_v1', null),
   lastFix: null,
   gpsError: null,
   gpsSentCount: 0,
@@ -246,6 +248,9 @@ const state = {
   heading: null,
   headingSource: null,
   compassActive: false,
+  compassListening: false,
+  compassPending: false,
+  compassRestoreTimer: null,
   lastHeadingRender: 0,
   map: null,
   mapMarkers: new Map(),
@@ -280,9 +285,9 @@ function init() {
   window.addEventListener('appinstalled', onInstalled);
   window.addEventListener('hashchange', onHashChange);
   registerServiceWorker();
-  loadGrantedDevices();
   render();
   renderMessages();
+  restoreSession();
   if (location.hash === '#map') {
     setTab('map');
   } else if (location.hash === '#chat') {
@@ -300,14 +305,8 @@ function bindEvents() {
     await ble.requestAndConnect();
     await loadGrantedDevices();
   });
-  $('disconnectBtn').addEventListener('click', async () => {
-    await ble.disconnect();
-    await loadGrantedDevices();
-  });
-  $('disconnectBtn2').addEventListener('click', async () => {
-    await ble.disconnect();
-    await loadGrantedDevices();
-  });
+  $('disconnectBtn').addEventListener('click', disconnectNode);
+  $('disconnectBtn2').addEventListener('click', disconnectNode);
   $('gpsBtn').addEventListener('click', toggleGps);
   $('compassBtn').addEventListener('click', toggleCompass);
   $('wakeLockToggle')?.addEventListener('change', (event) => {
@@ -370,6 +369,12 @@ function onBleState(snapshot) {
       id: snapshot.status.nodeId,
       bootId: snapshot.status.bootId,
     };
+  }
+  if (snapshot.connected && snapshot.deviceId) {
+    state.autoConnectNode = true;
+    state.lastBleDeviceId = snapshot.deviceId;
+    savePreference('lm_ble_autoconnect_v1', true);
+    savePreference('lm_ble_device_id_v1', snapshot.deviceId);
   }
   render();
   flushPending();
@@ -523,6 +528,36 @@ function onInstalled() {
 async function loadGrantedDevices() {
   state.grantedDevices = await ble.getGrantedDevices();
   renderConnection(ble.snapshot());
+}
+
+async function restoreSession() {
+  await loadGrantedDevices();
+  await restoreBleSession();
+  restoreGpsSession();
+  restoreCompassSession();
+}
+
+async function restoreBleSession() {
+  if (!state.autoConnectNode) {
+    return;
+  }
+  const device =
+    state.grantedDevices.find((item) => item.id === state.lastBleDeviceId) ||
+    (!state.lastBleDeviceId ? state.grantedDevices[0] : null);
+  if (!device) {
+    if (state.grantedDevices.length > 0) {
+      toast('No se encontró el nodo autorizado; usá Reconectar');
+    }
+    return;
+  }
+  await ble.connectDevice(device, { isReconnect: true });
+}
+
+async function disconnectNode() {
+  state.autoConnectNode = false;
+  savePreference('lm_ble_autoconnect_v1', false);
+  await ble.disconnect();
+  await loadGrantedDevices();
 }
 
 function render() {
@@ -750,10 +785,11 @@ function renderGps() {
   button.classList.toggle('btn-danger', state.geoActive);
   button.classList.toggle('btn-primary', !state.geoActive);
   const compassButton = $('compassBtn');
-  compassButton.textContent = state.compassActive
+  const compassNeedsGesture = state.compassActive && state.compassPending;
+  compassButton.textContent = compassNeedsGesture ? 'Activar brújula' : state.compassActive
     ? 'Detener brújula'
     : 'Activar brújula';
-  compassButton.classList.toggle('btn-danger', state.compassActive);
+  compassButton.classList.toggle('btn-danger', state.compassActive && !state.compassPending);
 
   const info = $('gpsInfo');
   clear(info);
@@ -779,15 +815,24 @@ function renderGps() {
     infoItem('Rumbo', headingText),
     infoItem(
       'Brújula',
-      state.compassActive
-        ? Number.isFinite(state.heading)
-          ? 'activa'
-          : 'esperando'
-        : 'inactiva',
+      state.compassPending
+        ? 'esperando permiso'
+        : state.compassActive
+          ? Number.isFinite(state.heading)
+            ? 'activa'
+            : 'esperando'
+          : 'inactiva',
     ),
     infoItem('Enviados', String(state.gpsSentCount)),
     infoItem('Último envío', state.lastGpsSent ? formatClock(state.lastGpsSent) : '—'),
   );
+  const compassNote = $('compassNote');
+  if (compassNote) {
+    compassNote.hidden = !state.compassPending;
+    compassNote.textContent = state.compassPending
+      ? 'Brújula pendiente: tocá Activar brújula para autorizarla.'
+      : '';
+  }
   $('gpsError').hidden = !state.gpsError;
   $('gpsError').textContent = state.gpsError || '';
   $('gpsNote').hidden = !(state.geoActive && !ble.connected);
@@ -1721,7 +1766,7 @@ function toggleGps() {
 }
 
 async function toggleCompass() {
-  if (state.compassActive) {
+  if (state.compassActive && !state.compassPending) {
     stopCompass();
     return;
   }
@@ -1745,19 +1790,63 @@ async function startCompass() {
       return;
     }
   }
+  clearCompassPending();
   state.compassActive = true;
   state.headingSource = null;
-  window.addEventListener('deviceorientationabsolute', onOrientation, true);
-  window.addEventListener('deviceorientation', onOrientation, true);
+  attachCompassListeners();
+  savePreference('lm_compass_active_v1', true);
   renderGps();
 }
 
+function attachCompassListeners() {
+  if (state.compassListening) {
+    return;
+  }
+  state.compassListening = true;
+  window.addEventListener('deviceorientationabsolute', onOrientation, true);
+  window.addEventListener('deviceorientation', onOrientation, true);
+}
+
+function clearCompassPending() {
+  state.compassPending = false;
+  if (state.compassRestoreTimer) {
+    clearTimeout(state.compassRestoreTimer);
+    state.compassRestoreTimer = null;
+  }
+}
+
+function restoreCompassSession() {
+  if (!loadPreference('lm_compass_active_v1', false)) {
+    return;
+  }
+  if (typeof window.DeviceOrientationEvent === 'undefined') {
+    savePreference('lm_compass_active_v1', false);
+    return;
+  }
+  clearCompassPending();
+  state.compassActive = true;
+  state.compassPending = true;
+  state.headingSource = null;
+  attachCompassListeners();
+  renderGps();
+  state.compassRestoreTimer = setTimeout(() => {
+    if (!state.compassPending) {
+      return;
+    }
+    renderGps();
+    toast('Brújula pendiente: tocá Activar brújula para autorizarla');
+  }, 1500);
+}
+
 function stopCompass() {
+  clearCompassPending();
   state.compassActive = false;
+  state.compassListening = false;
   window.removeEventListener('deviceorientationabsolute', onOrientation, true);
   window.removeEventListener('deviceorientation', onOrientation, true);
   state.heading = null;
   state.headingSource = null;
+  savePreference('lm_compass_active_v1', false);
   const snapshot = ble.snapshot();
   renderGps();
   renderPeers(snapshot);
@@ -1776,6 +1865,7 @@ function onOrientation(event) {
   }
   state.heading = normalizeHeading(heading);
   state.headingSource = 'compass';
+  clearCompassPending();
   const now = Date.now();
   if (now - state.lastHeadingRender < 120) {
     return;
@@ -1790,6 +1880,8 @@ function onOrientation(event) {
 function startGps() {
   if (!navigator.geolocation) {
     state.gpsError = 'Este navegador no soporta geolocalización';
+    state.geoActive = false;
+    savePreference('lm_gps_active_v1', false);
     renderGps();
     return;
   }
@@ -1798,6 +1890,7 @@ function startGps() {
   }
   state.gpsError = null;
   state.geoActive = true;
+  savePreference('lm_gps_active_v1', true);
   renderGps();
   try {
     state.geoWatchId = navigator.geolocation.watchPosition(
@@ -1807,8 +1900,15 @@ function startGps() {
     );
   } catch (error) {
     state.geoActive = false;
+    savePreference('lm_gps_active_v1', false);
     state.gpsError = `GPS: ${error.message || error}`;
     renderGps();
+  }
+}
+
+function restoreGpsSession() {
+  if (loadPreference('lm_gps_active_v1', false)) {
+    startGps();
   }
 }
 
@@ -1818,6 +1918,7 @@ function stopGps() {
     state.geoWatchId = null;
   }
   state.geoActive = false;
+  savePreference('lm_gps_active_v1', false);
   renderGps();
 }
 
@@ -1891,6 +1992,7 @@ function onGeoError(error) {
       state.geoWatchId = null;
     }
     state.geoActive = false;
+    savePreference('lm_gps_active_v1', false);
   }
   renderGps();
 }
