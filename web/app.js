@@ -290,6 +290,8 @@ function init() {
   restoreSession();
   if (location.hash === '#map') {
     setTab('map');
+  } else if (location.hash === '#rumbo') {
+    setTab('rumbo');
   } else if (location.hash === '#chat') {
     setTab('chat');
   }
@@ -358,6 +360,7 @@ function bindEvents() {
   });
   $('monitorTab').addEventListener('click', () => setTab('monitor', true));
   $('mapTab')?.addEventListener('click', () => setTab('map', true));
+  $('rumboTab')?.addEventListener('click', () => setTab('rumbo', true));
   $('chatTab').addEventListener('click', () => setTab('chat', true));
   $('installBtn').addEventListener('click', installApp);
   $('notifyBtn').addEventListener('click', requestNotifications);
@@ -428,6 +431,8 @@ function onHashChange() {
     setTab('chat');
   } else if (location.hash === '#map') {
     setTab('map');
+  } else if (location.hash === '#rumbo') {
+    setTab('rumbo');
   } else {
     setTab('monitor');
   }
@@ -1579,6 +1584,7 @@ function renderChatMeta() {
 function renderTabs() {
   $('monitorTab').classList.toggle('active', state.tab === 'monitor');
   $('mapTab')?.classList.toggle('active', state.tab === 'map');
+  $('rumboTab')?.classList.toggle('active', state.tab === 'rumbo');
   $('chatTab')?.classList.toggle('active', state.tab === 'chat');
   const mobActive = Boolean(
     state.mobWaypoint && state.navTarget === state.mobWaypoint.id,
@@ -1735,9 +1741,13 @@ function setTab(tab, updateHash = false) {
     }
   }
   const mapView = $('mapView');
-  $('monitorView').hidden = tab !== 'monitor' && (tab !== 'map' || Boolean(mapView));
+  const navView = $('navView');
+  $('monitorView').hidden = tab !== 'monitor';
   if (mapView) {
     mapView.hidden = tab !== 'map';
+  }
+  if (navView) {
+    navView.hidden = tab !== 'rumbo';
   }
   $('chatView').hidden = tab !== 'chat';
   renderTabs();
@@ -1754,11 +1764,6 @@ function setTab(tab, updateHash = false) {
       }
     });
     window.scrollTo({ top: 0, behavior: 'smooth' });
-    if (tab === 'map' && !mapView) {
-      requestAnimationFrame(() => {
-        $('mapCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      });
-    }
   }
 }
 
@@ -2256,14 +2261,13 @@ function focusNavTarget(id) {
   if (modal?.open) {
     modal.close();
   }
-  setTab('map', true);
+  setTab('rumbo', true);
   render();
   requestAnimationFrame(() => {
     const snapshot = ble.snapshot();
     renderNavigation(snapshot);
     renderMap(snapshot);
-    centerMap(true);
-    $('mapCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('navCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 }
 

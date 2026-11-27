@@ -65,17 +65,7 @@ button {
 }
 
 .app-header {
-  position: sticky;
-  top: 0;
-  z-index: 20;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: calc(14px + env(safe-area-inset-top)) 18px 14px;
-  background: rgba(8, 12, 17, 0.82);
-  border-bottom: 1px solid rgba(36, 52, 71, 0.6);
-  backdrop-filter: blur(18px);
+  display: none;
 }
 
 .brand {
@@ -188,7 +178,7 @@ button {
 .app-main {
   display: grid;
   gap: 14px;
-  padding: 16px 16px 0;
+  padding: calc(16px + env(safe-area-inset-top)) 16px 0;
 }
 
 .view {
@@ -886,7 +876,7 @@ button {
   left: 50%;
   z-index: 30;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 5px;
   width: min(100%, 960px);
   padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
@@ -1112,7 +1102,7 @@ button {
     border-top: 0;
     border-left: 1px solid rgba(36, 52, 71, 0.8);
     grid-template-columns: 1fr;
-    grid-template-rows: repeat(5, minmax(0, 1fr));
+    grid-template-rows: repeat(6, minmax(0, 1fr));
     gap: 4px;
     transform: none;
   }

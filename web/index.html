@@ -12,7 +12,7 @@
     <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="./icons/icon-180.png">
     <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
-    <link rel="stylesheet" href="./styles.css?v=10">
+    <link rel="stylesheet" href="./styles.css?v=11">
     <title>LoRa Messenger</title>
   </head>
   <body>
@@ -160,7 +160,9 @@
             <div id="map" class="map" hidden></div>
             <p class="muted small">© OpenStreetMap contributors · Necesita conexión a Internet.</p>
           </article>
+        </section>
 
+        <section id="navView" class="view" hidden>
           <article class="card" id="navCard">
             <div class="card-head">
               <div>
@@ -240,6 +242,13 @@
           </svg>
           <span>Mapa</span>
         </button>
+        <button id="rumboTab" class="nav-btn" type="button" data-tab="rumbo">
+          <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"></circle>
+            <path d="m15.5 8.5-2 5-5 2 2-5 5-2z"></path>
+          </svg>
+          <span>Rumbo</span>
+        </button>
         <button id="sosBtn" class="nav-btn nav-btn-sos" type="button" aria-label="Enviar SOS">
           <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M12 3 2.5 20h19L12 3z"></path>
@@ -279,6 +288,6 @@
       </div>
     </dialog>
     <script src="./vendor/leaflet/leaflet.js"></script>
-    <script type="module" src="./app.js?v=10"></script>
+    <script type="module" src="./app.js?v=11"></script>
   </body>
 </html>
