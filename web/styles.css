@@ -414,8 +414,9 @@ body.map-fullscreen #mapView {
 
 body.map-fullscreen #mapCard {
   position: relative;
-  display: block;
+  display: flex;
   flex: 1;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -427,8 +428,8 @@ body.map-fullscreen #mapCard {
 }
 
 body.map-fullscreen #map {
-  position: absolute;
-  inset: 0;
+  flex: 1;
+  width: 100%;
   height: auto;
   min-height: 0;
   margin: 0;
