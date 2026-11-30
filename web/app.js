@@ -233,6 +233,9 @@ const TRACK_REPLIED_KEY = 'lm_track_replied_v1';
 const MOB_WAYPOINT_KEY = 'lm_mob_waypoint_v1';
 const VESSEL_KEY = 'lm_vessel_v1';
 const VESSEL_TRIP_KEY = 'lm_vessel_trip_v1';
+const MAP_CENTER_KEY = 'lm_map_center_v1';
+const DEFAULT_MAP_CENTER = [-34.6037, -58.3816];
+const DEFAULT_MAP_ZOOM = 11;
 const ble = new LmBle();
 const chat = new LmChatStore();
 const isIos =
@@ -274,6 +277,10 @@ const state = {
   mapMarkers: new Map(),
   mapPoints: [],
   mapHasCentered: false,
+  mapDefaultCentered: false,
+  mapTileState: 'idle',
+  mapTileErrors: 0,
+  mapTileErrorNotified: false,
   onlineLayer: null,
   offlineLayer: null,
   offlineUrl: null,
@@ -350,8 +357,10 @@ function bindEvents() {
   $('wakeLockToggle')?.addEventListener('change', (event) => {
     setWakeLock(event.target.checked);
   });
-  $('mapCenterBtn').addEventListener('click', () => centerMap(true));
+  $('mapCenterBtn').addEventListener('click', requestMapCenter);
   $('mapExpandBtn')?.addEventListener('click', toggleMapExpanded);
+  window.addEventListener('online', onNetworkStatusChange);
+  window.addEventListener('offline', onNetworkStatusChange);
   $('mapEmpty')?.addEventListener('click', handleMapSurfaceClick);
   $('mapCard')?.addEventListener('pointerdown', (event) => {
     if (event.target.closest('.card-head, .map-expand-btn')) {
@@ -1016,6 +1025,7 @@ function renderGps() {
   $('gpsError').hidden = !state.gpsError;
   $('gpsError').textContent = state.gpsError || '';
   $('gpsNote').hidden = !(state.geoActive && !ble.connected);
+  refreshNoFixHint();
   renderWakeLock();
 }
 
@@ -1559,16 +1569,26 @@ function renderMap(snapshot) {
       state.navLine = null;
     }
   };
-  if (points.length === 0) {
+  const map = ensureMap();
+  if (!map) {
     clearObjects();
     mapNode.hidden = true;
     empty.hidden = false;
-    hint.textContent = 'Activá el GPS del teléfono o conectá un nodo con fix.';
+    empty.textContent = 'No se pudo cargar el mapa. Revisá la conexión y recargá.';
+    hint.textContent = 'El mapa no está disponible.';
     return;
   }
 
   mapNode.hidden = false;
   empty.hidden = true;
+  if (points.length === 0) {
+    clearObjects();
+    refreshNoFixHint();
+    map.invalidateSize();
+    centerMap(false);
+    return;
+  }
+
   const hintParts = [`${points.length} posición${points.length === 1 ? '' : 'es'} en el mapa`];
   const targetPosition =
     target?.hasFix && Number.isFinite(target.lat) && Number.isFinite(target.lon) ? target : null;
@@ -1587,14 +1607,6 @@ function renderMap(snapshot) {
     hintParts.push('todos los nodos');
   }
   hint.textContent = hintParts.join(' · ');
-  const map = ensureMap();
-  if (!map) {
-    clearObjects();
-    mapNode.hidden = true;
-    empty.hidden = false;
-    empty.textContent = 'No se pudo cargar OpenStreetMap.';
-    return;
-  }
 
   const seen = new Set();
   for (const point of points) {
@@ -1657,6 +1669,115 @@ function renderMap(snapshot) {
   }
 }
 
+function loadMapCenter() {
+  const saved = loadPreference(MAP_CENTER_KEY, null);
+  if (
+    !saved ||
+    !Number.isFinite(Number(saved.lat)) ||
+    !Number.isFinite(Number(saved.lon)) ||
+    !Number.isFinite(Number(saved.zoom))
+  ) {
+    return null;
+  }
+  return { lat: Number(saved.lat), lon: Number(saved.lon), zoom: Number(saved.zoom) };
+}
+
+function saveMapCenter(map) {
+  const center = map.getCenter();
+  savePreference(MAP_CENTER_KEY, {
+    lat: center.lat,
+    lon: center.lng,
+    zoom: map.getZoom(),
+  });
+}
+
+function defaultMapView() {
+  if (
+    state.lastFix &&
+    Number.isFinite(state.lastFix.lat) &&
+    Number.isFinite(state.lastFix.lon)
+  ) {
+    return { center: [state.lastFix.lat, state.lastFix.lon], zoom: 15 };
+  }
+  const saved = loadMapCenter();
+  if (saved) {
+    return { center: [saved.lat, saved.lon], zoom: saved.zoom };
+  }
+  const zone = findZone(state.offlineCatalog, state.activeOfflineZone);
+  const bounds = zoneBounds(zone);
+  if (bounds) {
+    return {
+      center: [
+        (bounds[0][0] + bounds[1][0]) / 2,
+        (bounds[0][1] + bounds[1][1]) / 2,
+      ],
+      zoom: zone.zoom || DEFAULT_MAP_ZOOM,
+    };
+  }
+  return { center: DEFAULT_MAP_CENTER, zoom: DEFAULT_MAP_ZOOM };
+}
+
+function mapNoFixHint() {
+  if (!state.geoActive) {
+    return 'Sin GPS · mostrando mapa general. Tocá Centrar para activarlo.';
+  }
+  if (state.gpsError) {
+    return `GPS: ${state.gpsError} · mostrando mapa general.`;
+  }
+  return 'GPS activo · esperando primera posición. Mostrando mapa general.';
+}
+
+function refreshNoFixHint() {
+  if (state.mapPoints.length > 0) {
+    return;
+  }
+  const hint = $('mapHint');
+  const zone = findZone(state.offlineCatalog, state.activeOfflineZone);
+  if (hint && !(state.offlineMode && zone)) {
+    hint.textContent = mapNoFixHint();
+  }
+}
+
+function requestMapCenter() {
+  centerMap(true);
+  if (state.mapPoints.length > 0) {
+    return;
+  }
+  if (!navigator.geolocation) {
+    toast('Este navegador no soporta geolocalización');
+    return;
+  }
+  if (!state.geoActive) {
+    startGps();
+  }
+  try {
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        onPosition(position);
+        centerMap(true);
+      },
+      (error) => {
+        onGeoError(error);
+        toast(state.gpsError || 'No se pudo obtener la ubicación');
+      },
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 },
+    );
+  } catch (error) {
+    state.gpsError = `GPS: ${error.message || error}`;
+    renderGps();
+    toast(state.gpsError);
+  }
+}
+
+function onNetworkStatusChange() {
+  if (navigator.onLine && state.onlineLayer && !state.offlineMode) {
+    state.mapTileErrors = 0;
+    state.mapTileState = 'loading';
+    state.onlineLayer.redraw();
+  }
+  updateMapAttributionText();
+}
+
 function ensureMap() {
   if (state.map) {
     return state.map;
@@ -1670,11 +1791,46 @@ function ensureMap() {
     worldCopyJump: true,
   });
   map.on('click', handleMapSurfaceClick);
+  map.on('moveend', () => saveMapCenter(map));
   state.onlineLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
     attribution: '&copy; OpenStreetMap contributors',
-  }).addTo(map);
-  map.setView([0, 0], 2);
+  });
+  state.onlineLayer.on('loading', () => {
+    state.mapTileErrors = 0;
+    state.mapTileState = 'loading';
+    updateMapAttributionText();
+  });
+  state.onlineLayer.on('tileload', () => {
+    if (state.mapTileErrors === 0) {
+      state.mapTileState = 'ok';
+      state.mapTileErrorNotified = false;
+      updateMapAttributionText();
+    }
+  });
+  state.onlineLayer.on('tileerror', () => {
+    state.mapTileErrors += 1;
+    state.mapTileState = 'error';
+    updateMapAttributionText();
+    if (!state.mapTileErrorNotified) {
+      state.mapTileErrorNotified = true;
+      toast(
+        state.offlineRecords.size > 0
+          ? 'No se pudieron cargar los mapas online. Podés activar un mapa offline.'
+          : 'No se pudieron cargar los mapas online. Revisá la conexión.',
+      );
+    }
+  });
+  state.onlineLayer.on('load', () => {
+    state.mapTileState = state.mapTileErrors > 0 ? 'error' : 'ok';
+    if (state.mapTileState === 'ok') {
+      state.mapTileErrorNotified = false;
+    }
+    updateMapAttributionText();
+  });
+  const initial = defaultMapView();
+  map.setView(initial.center, initial.zoom);
+  state.mapDefaultCentered = true;
   state.map = map;
   applyBasemap();
   if (state.pendingOfflineFit) {
@@ -1686,8 +1842,17 @@ function ensureMap() {
 
 function centerMap(force = false) {
   const map = ensureMap();
+  if (!map) {
+    return;
+  }
   const points = state.mapPoints;
-  if (!map || points.length === 0) {
+  if (points.length === 0) {
+    if (!force && state.mapDefaultCentered) {
+      return;
+    }
+    const view = defaultMapView();
+    map.setView(view.center, view.zoom);
+    state.mapDefaultCentered = true;
     return;
   }
   if (!force && state.mapHasCentered) {
@@ -2025,8 +2190,10 @@ function setTab(tab, updateHash = false) {
       if (tab === 'map') {
         if (state.offlineMode && state.activeOfflineZone) {
           fitOfflineZone();
-        } else {
+        } else if (state.mapPoints.length > 0) {
           centerMap(true);
+        } else {
+          centerMap(false);
         }
       }
     });
@@ -2053,17 +2220,12 @@ function renderOfflineStatus() {
     cardStatus.textContent = statusText;
   }
   const hint = $('mapHint');
-  if (hint) {
-    hint.textContent = state.offlineMode && zone
-      ? `Mapa offline: ${zone.name}`
-      : 'Activá el GPS del teléfono o conectá un nodo con fix.';
+  if (hint && state.offlineMode && zone) {
+    hint.textContent = `Mapa offline: ${zone.name}`;
+  } else {
+    refreshNoFixHint();
   }
-  const attribution = $('mapAttributionText');
-  if (attribution) {
-    attribution.textContent = state.offlineMode && zone
-      ? `${zone.attribution || '© OpenStreetMap contributors · Protomaps'} · Sin conexión requerida`
-      : '© OpenStreetMap contributors · Necesita conexión a Internet.';
-  }
+  updateMapAttributionText();
 }
 
 function openOfflinePanel() {
@@ -2295,7 +2457,33 @@ async function activateOfflineZone(zoneId, { setMode = true, fit = true } = {}) 
   renderOfflineCatalog();
 }
 
+function updateMapAttributionText() {
+  const node = $('mapAttributionText');
+  if (!node) {
+    return;
+  }
+  const zone = findZone(state.offlineCatalog, state.activeOfflineZone);
+  if (state.offlineMode && zone) {
+    node.textContent = `${zone.attribution || '© OpenStreetMap contributors · Protomaps'} · Sin conexión requerida`;
+    return;
+  }
+  if (navigator.onLine === false) {
+    node.textContent = '© OpenStreetMap contributors · Sin conexión a Internet';
+    return;
+  }
+  if (state.mapTileState === 'error') {
+    node.textContent = '© OpenStreetMap contributors · No se pudieron cargar los mapas online';
+    return;
+  }
+  if (state.mapTileState === 'loading') {
+    node.textContent = '© OpenStreetMap contributors · Cargando mapa…';
+    return;
+  }
+  node.textContent = '© OpenStreetMap contributors · Mapa online';
+}
+
 function updateMapAttribution() {
+  updateMapAttributionText();
   const map = state.map;
   if (!map?.attributionControl) {
     return;
@@ -3114,7 +3302,7 @@ function registerServiceWorker() {
     return;
   }
   navigator.serviceWorker
-    .register('./service-worker.js?v=26', { updateViaCache: 'none' })
+    .register('./service-worker.js?v=27', { updateViaCache: 'none' })
     .catch(() => {});
 }
 
