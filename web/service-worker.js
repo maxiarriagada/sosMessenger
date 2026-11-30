@@ -1,20 +1,20 @@
-const CACHE_NAME = 'lora-messenger-web-v19';
+const CACHE_NAME = 'lora-messenger-web-v20';
 
 const APP_SHELL = [
   './',
   './index.html',
-  './index.html?v=19',
-  './styles.css?v=19',
-  './app.js?v=19',
+  './index.html?v=20',
+  './styles.css?v=20',
+  './app.js?v=20',
   './lm_ble.js',
   './lm_chat_store.js',
   './lm_geo.js',
   './lm_offline_maps.js',
   './lm_packets.js',
-  './maps/catalog.json?v=19',
+  './maps/catalog.json?v=20',
   './vendor/leaflet/leaflet.js',
   './vendor/leaflet/leaflet.css',
-  './vendor/protomaps-leaflet/protomaps-leaflet.js?v=19',
+  './vendor/protomaps-leaflet/protomaps-leaflet.js?v=20',
   './manifest.webmanifest',
   './icons/icon.svg',
   './icons/icon-180.png',

@@ -2999,7 +2999,7 @@ function registerServiceWorker() {
     return;
   }
   navigator.serviceWorker
-    .register('./service-worker.js?v=19', { updateViaCache: 'none' })
+    .register('./service-worker.js?v=20', { updateViaCache: 'none' })
     .catch(() => {});
 }
 
