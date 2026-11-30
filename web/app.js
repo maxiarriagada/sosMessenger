@@ -3114,7 +3114,7 @@ function registerServiceWorker() {
     return;
   }
   navigator.serviceWorker
-    .register('./service-worker.js?v=25', { updateViaCache: 'none' })
+    .register('./service-worker.js?v=26', { updateViaCache: 'none' })
     .catch(() => {});
 }
 
