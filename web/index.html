@@ -12,7 +12,7 @@
     <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="./icons/icon-180.png">
     <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
-    <link rel="stylesheet" href="./styles.css?v=21">
+    <link rel="stylesheet" href="./styles.css?v=22">
     <title>LoRa Messenger</title>
   </head>
   <body>
@@ -151,7 +151,7 @@
               <span>Tipo</span>
               <input id="vesselTypeInput" type="text" maxlength="40" autocomplete="off">
             </label>
-            <p id="vesselLastTrip" class="vessel-last-trip">Última salida: sin datos registrados</p>
+            <button id="vesselLastTrip" class="vessel-last-trip" type="button">Última salida: sin datos registrados</button>
             <div class="button-row">
               <button id="vesselSaveBtn" class="btn btn-primary" type="button">Guardar datos</button>
               <button id="vesselNewTripBtn" class="btn" type="button">Nueva salida</button>
@@ -379,7 +379,7 @@
     </dialog>
     <dialog id="vesselTripModal" class="sos-modal vessel-modal">
       <div class="modal-card">
-        <h2>Nueva salida</h2>
+        <h2 id="vesselTripTitle">Nueva salida</h2>
         <label class="field">
           <span>Fecha salida</span>
           <input id="tripDepartureInput" type="datetime-local">
@@ -400,6 +400,10 @@
           <span>Destino</span>
           <input id="tripDestinationInput" type="text" maxlength="80" autocomplete="off">
         </label>
+        <label class="vessel-finish-row">
+          <input id="tripFinishedInput" type="checkbox">
+          <span>Finalizar viaje</span>
+        </label>
         <div class="modal-actions">
           <button id="tripSaveBtn" class="btn btn-primary" type="button">Guardar</button>
           <button id="tripCancelBtn" class="btn" type="button">Cancelar</button>
@@ -407,7 +411,7 @@
       </div>
     </dialog>
     <script src="./vendor/leaflet/leaflet.js"></script>
-    <script src="./vendor/protomaps-leaflet/protomaps-leaflet.js?v=21"></script>
-    <script type="module" src="./app.js?v=21"></script>
+    <script src="./vendor/protomaps-leaflet/protomaps-leaflet.js?v=22"></script>
+    <script type="module" src="./app.js?v=22"></script>
   </body>
 </html>

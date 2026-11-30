@@ -1258,15 +1258,45 @@ body.map-fullscreen .map-empty {
 }
 
 .vessel-last-trip {
+  display: block;
+  width: 100%;
   margin: 12px 0 0;
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--surface-2);
   color: var(--text);
+  font: inherit;
   font-size: 12px;
   line-height: 1.5;
+  text-align: left;
   overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.vessel-last-trip:hover,
+.vessel-last-trip:focus-visible {
+  border-color: rgba(95, 165, 255, 0.55);
+  outline: none;
+}
+
+.vessel-last-trip.is-finished {
+  border-color: rgba(61, 220, 151, 0.55);
+  color: var(--accent);
+}
+
+.vessel-finish-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.vessel-finish-row input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
 }
 
 .modal-card {

@@ -353,7 +353,8 @@ function bindEvents() {
   $('offlineSearch')?.addEventListener('input', () => renderOfflineCatalog());
   $('offlineToggle')?.addEventListener('change', onOfflineToggle);
   $('vesselSaveBtn')?.addEventListener('click', saveVesselData);
-  $('vesselNewTripBtn')?.addEventListener('click', openVesselTripModal);
+  $('vesselLastTrip')?.addEventListener('click', () => openVesselTripModal(Boolean(state.lastTrip)));
+  $('vesselNewTripBtn')?.addEventListener('click', () => openVesselTripModal(false));
   $('tripSaveBtn')?.addEventListener('click', saveVesselTrip);
   $('tripCancelBtn')?.addEventListener('click', () => closeDialog('vesselTripModal'));
   document.addEventListener('keydown', (event) => {
@@ -706,6 +707,9 @@ function formatVesselTrip(trip) {
   if (trip.origin || trip.destination) {
     parts.push(`${trip.origin || '?'} → ${trip.destination || '?'}`);
   }
+  if (trip.finished) {
+    parts.push('Finalizado');
+  }
   return parts.length ? `Última salida: ${parts.join(' · ')}` : 'Última salida: sin datos registrados';
 }
 
@@ -731,6 +735,7 @@ function renderVessel() {
   const lastTripEl = $('vesselLastTrip');
   if (lastTripEl) {
     lastTripEl.textContent = formatVesselTrip(state.lastTrip);
+    lastTripEl.classList.toggle('is-finished', Boolean(state.lastTrip?.finished));
   }
 }
 
@@ -746,7 +751,15 @@ function saveVesselData() {
   toast('Datos de la embarcación guardados');
 }
 
-function openVesselTripModal() {
+function openVesselTripModal(loadCurrent = false) {
+  const trip = loadCurrent && state.lastTrip ? state.lastTrip : {};
+  $('vesselTripTitle').textContent = loadCurrent && state.lastTrip ? 'Editar salida' : 'Nueva salida';
+  $('tripDepartureInput').value = trip.departure || '';
+  $('tripArrivalInput').value = trip.arrival || '';
+  $('tripCrewInput').value = trip.crew > 0 ? String(trip.crew) : '';
+  $('tripOriginInput').value = trip.origin || '';
+  $('tripDestinationInput').value = trip.destination || '';
+  $('tripFinishedInput').checked = Boolean(trip.finished);
   openDialog('vesselTripModal');
   $('tripDepartureInput')?.focus?.();
 }
@@ -759,6 +772,7 @@ function saveVesselTrip() {
     crew: Number.isFinite(crewValue) ? Math.max(0, crewValue) : 0,
     origin: $('tripOriginInput')?.value.trim() || '',
     destination: $('tripDestinationInput')?.value.trim() || '',
+    finished: Boolean($('tripFinishedInput')?.checked),
     savedAt: new Date().toISOString(),
   };
   if (!trip.departure && !trip.arrival && !trip.origin && !trip.destination && !trip.crew) {
@@ -769,7 +783,7 @@ function saveVesselTrip() {
   savePreference(VESSEL_TRIP_KEY, trip);
   renderVessel();
   closeDialog('vesselTripModal');
-  toast('Última salida guardada');
+  toast(trip.finished ? 'Viaje finalizado' : 'Última salida guardada');
 }
 
 function renderConnection(snapshot) {
@@ -3011,7 +3025,7 @@ function registerServiceWorker() {
     return;
   }
   navigator.serviceWorker
-    .register('./service-worker.js?v=21', { updateViaCache: 'none' })
+    .register('./service-worker.js?v=22', { updateViaCache: 'none' })
     .catch(() => {});
 }
 
