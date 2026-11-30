@@ -677,16 +677,28 @@ function renderSupport(snapshot) {
         : 'Activar avisos';
 }
 
+function formatVesselDateTime(value) {
+  const text = String(value || '').trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(text);
+  if (!match) {
+    return text;
+  }
+  const [, year, month, day, hour, minute] = match;
+  return hour ? `${day}/${month}/${year} ${hour}:${minute}` : `${day}/${month}/${year}`;
+}
+
 function formatVesselTrip(trip) {
   if (!trip || typeof trip !== 'object') {
     return 'Última salida: sin datos registrados';
   }
   const parts = [];
-  if (trip.departure) {
-    parts.push(`Salida ${trip.departure}`);
+  const departure = formatVesselDateTime(trip.departure);
+  if (departure) {
+    parts.push(`Salida ${departure}`);
   }
-  if (trip.arrival) {
-    parts.push(`Llegada ${trip.arrival}`);
+  const arrival = formatVesselDateTime(trip.arrival);
+  if (arrival) {
+    parts.push(`Llegada ${arrival}`);
   }
   if (trip.crew != null && Number.isFinite(Number(trip.crew))) {
     parts.push(`${Number(trip.crew)} tripulantes`);
@@ -2999,7 +3011,7 @@ function registerServiceWorker() {
     return;
   }
   navigator.serviceWorker
-    .register('./service-worker.js?v=20', { updateViaCache: 'none' })
+    .register('./service-worker.js?v=21', { updateViaCache: 'none' })
     .catch(() => {});
 }
 
