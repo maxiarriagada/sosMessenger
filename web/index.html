@@ -12,7 +12,7 @@
     <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="./icons/icon-180.png">
     <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
-    <link rel="stylesheet" href="./styles.css?v=18">
+    <link rel="stylesheet" href="./styles.css?v=19">
     <title>LoRa Messenger</title>
   </head>
   <body>
@@ -129,6 +129,32 @@
             </div>
             <div class="button-row">
               <button id="offlineBtn" class="btn" type="button">Descargar mapas</button>
+            </div>
+          </article>
+
+          <article class="card" id="vesselCard">
+            <div class="card-head">
+              <div>
+                <h2>Embarcación</h2>
+                <p class="muted small" id="vesselSummary">Sin datos cargados</p>
+              </div>
+            </div>
+            <label class="field">
+              <span>Nombre</span>
+              <input id="vesselNameInput" type="text" maxlength="60" autocomplete="off">
+            </label>
+            <label class="field">
+              <span>Matrícula</span>
+              <input id="vesselRegistrationInput" type="text" maxlength="40" autocomplete="off">
+            </label>
+            <label class="field">
+              <span>Tipo</span>
+              <input id="vesselTypeInput" type="text" maxlength="40" autocomplete="off">
+            </label>
+            <p id="vesselLastTrip" class="vessel-last-trip">Última salida: sin datos registrados</p>
+            <div class="button-row">
+              <button id="vesselSaveBtn" class="btn btn-primary" type="button">Guardar datos</button>
+              <button id="vesselNewTripBtn" class="btn" type="button">Nueva salida</button>
             </div>
           </article>
 
@@ -351,8 +377,37 @@
         </div>
       </div>
     </dialog>
+    <dialog id="vesselTripModal" class="sos-modal vessel-modal">
+      <div class="modal-card">
+        <h2>Nueva salida</h2>
+        <label class="field">
+          <span>Fecha salida</span>
+          <input id="tripDepartureInput" type="date">
+        </label>
+        <label class="field">
+          <span>Fecha llegada</span>
+          <input id="tripArrivalInput" type="date">
+        </label>
+        <label class="field">
+          <span>Tripulantes</span>
+          <input id="tripCrewInput" type="number" min="0" max="999" inputmode="numeric">
+        </label>
+        <label class="field">
+          <span>Origen</span>
+          <input id="tripOriginInput" type="text" maxlength="80" autocomplete="off">
+        </label>
+        <label class="field">
+          <span>Destino</span>
+          <input id="tripDestinationInput" type="text" maxlength="80" autocomplete="off">
+        </label>
+        <div class="modal-actions">
+          <button id="tripSaveBtn" class="btn btn-primary" type="button">Guardar</button>
+          <button id="tripCancelBtn" class="btn" type="button">Cancelar</button>
+        </div>
+      </div>
+    </dialog>
     <script src="./vendor/leaflet/leaflet.js"></script>
-    <script src="./vendor/protomaps-leaflet/protomaps-leaflet.js?v=18"></script>
-    <script type="module" src="./app.js?v=18"></script>
+    <script src="./vendor/protomaps-leaflet/protomaps-leaflet.js?v=19"></script>
+    <script type="module" src="./app.js?v=19"></script>
   </body>
 </html>

@@ -950,6 +950,7 @@ body.map-fullscreen .map-empty {
   text-transform: uppercase;
 }
 
+.field input,
 .field textarea,
 .field select {
   width: 100%;
@@ -968,6 +969,7 @@ body.map-fullscreen .map-empty {
   resize: vertical;
 }
 
+.field input:focus,
 .field textarea:focus,
 .field select:focus {
   border-color: rgba(61, 220, 151, 0.55);
@@ -1245,6 +1247,26 @@ body.map-fullscreen .map-empty {
 
 .mob-modal .modal-card h2 {
   color: var(--accent);
+}
+
+.vessel-modal {
+  border-color: rgba(95, 165, 255, 0.55);
+}
+
+.vessel-modal .modal-card h2 {
+  color: var(--accent);
+}
+
+.vessel-last-trip {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .modal-card {
