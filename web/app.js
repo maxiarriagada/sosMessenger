@@ -690,7 +690,7 @@ function formatVesselDateTime(value) {
 
 function formatVesselTrip(trip) {
   if (!trip || typeof trip !== 'object') {
-    return 'Última salida: sin datos registrados';
+    return 'Sin datos registrados';
   }
   const parts = [];
   const departure = formatVesselDateTime(trip.departure);
@@ -710,7 +710,7 @@ function formatVesselTrip(trip) {
   if (trip.finished) {
     parts.push('Finalizado');
   }
-  return parts.length ? `Última salida: ${parts.join(' · ')}` : 'Última salida: sin datos registrados';
+  return parts.length ? parts.join(' · ') : 'Sin datos registrados';
 }
 
 function renderVessel() {
@@ -783,7 +783,7 @@ function saveVesselTrip() {
   savePreference(VESSEL_TRIP_KEY, trip);
   renderVessel();
   closeDialog('vesselTripModal');
-  toast(trip.finished ? 'Viaje finalizado' : 'Última salida guardada');
+  toast(trip.finished ? 'Viaje finalizado' : 'Salida guardada');
 }
 
 function renderConnection(snapshot) {
@@ -3025,7 +3025,7 @@ function registerServiceWorker() {
     return;
   }
   navigator.serviceWorker
-    .register('./service-worker.js?v=22', { updateViaCache: 'none' })
+    .register('./service-worker.js?v=24', { updateViaCache: 'none' })
     .catch(() => {});
 }
 

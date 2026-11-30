@@ -12,7 +12,7 @@
     <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="./icons/icon-180.png">
     <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
-    <link rel="stylesheet" href="./styles.css?v=22">
+    <link rel="stylesheet" href="./styles.css?v=24">
     <title>LoRa Messenger</title>
   </head>
   <body>
@@ -151,9 +151,19 @@
               <span>Tipo</span>
               <input id="vesselTypeInput" type="text" maxlength="40" autocomplete="off">
             </label>
-            <button id="vesselLastTrip" class="vessel-last-trip" type="button">Última salida: sin datos registrados</button>
             <div class="button-row">
               <button id="vesselSaveBtn" class="btn btn-primary" type="button">Guardar datos</button>
+            </div>
+          </article>
+
+          <article class="card" id="vesselTripCard">
+            <div class="card-head">
+              <div>
+                <h2>Salida</h2>
+              </div>
+            </div>
+            <button id="vesselLastTrip" class="vessel-last-trip" type="button">Sin datos registrados</button>
+            <div class="button-row">
               <button id="vesselNewTripBtn" class="btn" type="button">Nueva salida</button>
             </div>
           </article>
@@ -411,7 +421,7 @@
       </div>
     </dialog>
     <script src="./vendor/leaflet/leaflet.js"></script>
-    <script src="./vendor/protomaps-leaflet/protomaps-leaflet.js?v=22"></script>
-    <script type="module" src="./app.js?v=22"></script>
+    <script src="./vendor/protomaps-leaflet/protomaps-leaflet.js?v=24"></script>
+    <script type="module" src="./app.js?v=24"></script>
   </body>
 </html>
