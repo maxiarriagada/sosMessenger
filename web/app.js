@@ -287,6 +287,9 @@ const state = {
   pendingOfflineFit: false,
   navTarget: loadPreference('lm_nav_target_v1', null),
   showAllNodes: loadPreference('lm_show_all_nodes_v1', false),
+  mapExpanded: false,
+  mapControlsVisible: true,
+  mapControlsTimer: null,
   wakeLockEnabled: loadPreference('lm_wake_lock_v1', false),
   wakeLockSentinel: null,
   wakeLockError: null,
@@ -348,6 +351,13 @@ function bindEvents() {
     setWakeLock(event.target.checked);
   });
   $('mapCenterBtn').addEventListener('click', () => centerMap(true));
+  $('mapExpandBtn')?.addEventListener('click', toggleMapExpanded);
+  $('mapEmpty')?.addEventListener('click', handleMapSurfaceClick);
+  $('mapCard')?.addEventListener('pointerdown', (event) => {
+    if (event.target.closest('.card-head, .map-expand-btn')) {
+      scheduleMapControlsHide();
+    }
+  });
   $('offlineBtn')?.addEventListener('click', openOfflinePanel);
   $('offlineCloseBtn')?.addEventListener('click', closeOfflinePanel);
   $('offlineSearch')?.addEventListener('input', () => renderOfflineCatalog());
@@ -1656,9 +1666,10 @@ function ensureMap() {
   }
   const map = L.map('map', {
     zoomControl: true,
-    attributionControl: true,
+    attributionControl: false,
     worldCopyJump: true,
   });
+  map.on('click', handleMapSurfaceClick);
   state.onlineLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
     attribution: '&copy; OpenStreetMap contributors',
@@ -1899,10 +1910,88 @@ function renderMessages() {
   }
 }
 
+function clearMapControlsTimer() {
+  if (state.mapControlsTimer) {
+    clearTimeout(state.mapControlsTimer);
+    state.mapControlsTimer = null;
+  }
+}
+
+function updateMapControlsUi() {
+  const controlsVisible = !state.mapExpanded || state.mapControlsVisible;
+  document.body.classList.toggle('map-expanded', state.mapExpanded);
+  document.body.classList.toggle('map-controls-hidden', !controlsVisible);
+  const head = document.querySelector('#mapCard .card-head');
+  if (head) {
+    head.inert = !controlsVisible;
+    head.setAttribute('aria-hidden', String(!controlsVisible));
+  }
+  const button = $('mapExpandBtn');
+  if (button) {
+    button.textContent = state.mapExpanded ? 'Comprimir' : 'Expandir';
+    button.setAttribute('aria-expanded', String(state.mapExpanded));
+    button.setAttribute('aria-label', state.mapExpanded ? 'Comprimir mapa' : 'Expandir mapa');
+    button.inert = !controlsVisible;
+    button.setAttribute('aria-hidden', String(!controlsVisible));
+  }
+}
+
+function hideMapControls() {
+  if (!state.mapExpanded) {
+    return;
+  }
+  state.mapControlsVisible = false;
+  clearMapControlsTimer();
+  updateMapControlsUi();
+}
+
+function scheduleMapControlsHide() {
+  clearMapControlsTimer();
+  if (!state.mapExpanded || !state.mapControlsVisible) {
+    return;
+  }
+  state.mapControlsTimer = setTimeout(hideMapControls, 4000);
+}
+
+function showMapControls() {
+  if (!state.mapExpanded) {
+    return;
+  }
+  state.mapControlsVisible = true;
+  updateMapControlsUi();
+  scheduleMapControlsHide();
+}
+
+function handleMapSurfaceClick() {
+  if (!state.mapExpanded) {
+    return;
+  }
+  if (state.mapControlsVisible) {
+    hideMapControls();
+  } else {
+    showMapControls();
+  }
+}
+
+function setMapExpanded(expanded) {
+  state.mapExpanded = expanded;
+  state.mapControlsVisible = !expanded;
+  clearMapControlsTimer();
+  updateMapControlsUi();
+  requestAnimationFrame(() => state.map?.invalidateSize());
+}
+
+function toggleMapExpanded() {
+  setMapExpanded(!state.mapExpanded);
+}
+
 function setTab(tab, updateHash = false) {
   state.tab = tab;
   if (state.offlinePanelOpen) {
     closeOfflinePanel();
+  }
+  if (tab !== 'map' && state.mapExpanded) {
+    setMapExpanded(false);
   }
   document.body.classList.toggle('map-fullscreen', tab === 'map');
   if (tab === 'chat') {
@@ -3025,7 +3114,7 @@ function registerServiceWorker() {
     return;
   }
   navigator.serviceWorker
-    .register('./service-worker.js?v=24', { updateViaCache: 'none' })
+    .register('./service-worker.js?v=25', { updateViaCache: 'none' })
     .catch(() => {});
 }
 

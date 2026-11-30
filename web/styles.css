@@ -383,6 +383,10 @@ button {
   background: var(--surface-2);
 }
 
+body.map-fullscreen {
+  overflow: hidden;
+}
+
 body.map-fullscreen .app-main {
   padding: 0;
 }
@@ -401,50 +405,129 @@ body.map-fullscreen #staleBanner {
 
 body.map-fullscreen #mapView {
   position: fixed;
-  inset: calc(8px + env(safe-area-inset-top)) 0 calc(68px + env(safe-area-inset-bottom)) 0;
+  inset: 0;
   z-index: 10;
   display: flex;
-  padding: 0 8px;
+  padding: 0;
   background: var(--bg);
 }
 
 body.map-fullscreen #mapCard {
-  display: flex;
+  position: relative;
+  display: block;
   flex: 1;
-  flex-direction: column;
   min-width: 0;
   min-height: 0;
-  padding: 8px;
+  overflow: hidden;
+  padding: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
   box-shadow: none;
 }
 
+body.map-fullscreen #map {
+  position: absolute;
+  inset: 0;
+  height: auto;
+  min-height: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+body.map-fullscreen .map-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: 24px;
+  border: 0;
+  border-radius: 0;
+}
+
 body.map-fullscreen #mapCard .card-head {
-  flex: 0 0 auto;
-  align-items: center;
-  padding: 0 4px 8px;
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 800;
+  align-items: flex-start;
+  padding: calc(14px + env(safe-area-inset-top)) 14px 28px;
+  background: linear-gradient(180deg, rgba(8, 12, 17, 0.96) 0%, rgba(8, 12, 17, 0.78) 55%, rgba(8, 12, 17, 0) 100%);
+  pointer-events: none;
+  transition: opacity 0.18s ease, visibility 0.18s ease, transform 0.18s ease;
+}
+
+body.map-fullscreen #mapCard .card-head > * {
+  pointer-events: auto;
 }
 
 body.map-fullscreen #mapCard .card-head h2 {
   font-size: 13px;
 }
 
-body.map-fullscreen #map {
-  flex: 1;
-  height: auto;
-  min-height: 0;
-  margin-top: 8px;
-  border-radius: 14px;
+body.map-fullscreen #mapAttributionText {
+  position: absolute;
+  bottom: calc(80px + env(safe-area-inset-bottom));
+  left: 12px;
+  z-index: 800;
+  max-width: calc(100% - 140px);
+  margin: 0;
+  padding: 4px 8px;
+  border: 1px solid rgba(36, 52, 71, 0.7);
+  border-radius: 9px;
+  background: rgba(8, 12, 17, 0.78);
+  backdrop-filter: blur(10px);
+  pointer-events: none;
 }
 
-body.map-fullscreen .map-empty {
-  display: grid;
-  flex: 1;
-  place-items: center;
-  margin-top: 8px;
-  padding: 16px;
+body.map-fullscreen .map-expand-btn {
+  position: absolute;
+  right: 12px;
+  bottom: calc(80px + env(safe-area-inset-bottom));
+  z-index: 810;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 96px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid rgba(95, 165, 255, 0.55);
+  border-radius: 14px;
+  background: rgba(8, 12, 17, 0.86);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(12px);
+  cursor: pointer;
+  transition: opacity 0.18s ease, visibility 0.18s ease, transform 0.18s ease;
+}
+
+body.map-fullscreen .map-expand-btn:hover,
+body.map-fullscreen .map-expand-btn:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+  outline: none;
+}
+
+body.map-fullscreen .leaflet-top.leaflet-left {
+  top: calc(92px + env(safe-area-inset-top));
+}
+
+body.map-controls-hidden #mapCard .card-head,
+body.map-controls-hidden .map-expand-btn,
+body.map-controls-hidden .leaflet-control-zoom {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+body.map-controls-hidden #mapCard .card-head,
+body.map-controls-hidden .map-expand-btn {
+  transform: translateY(-6px);
 }
 
 .map-actions {
@@ -1409,9 +1492,17 @@ body.map-fullscreen .map-empty {
     transform: none;
   }
 
-  body.map-fullscreen #mapView {
-    inset: 0 72px 0 0;
-    padding: 8px;
+  body.map-fullscreen #mapCard .card-head {
+    padding-right: calc(84px + env(safe-area-inset-right));
+  }
+
+  body.map-fullscreen #mapAttributionText {
+    bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+
+  body.map-fullscreen .map-expand-btn {
+    right: calc(max(0px, (100vw - 960px) / 2) + 84px);
+    bottom: calc(12px + env(safe-area-inset-bottom));
   }
 
   .offline-panel {
