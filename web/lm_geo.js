@@ -1,6 +1,7 @@
 const EARTH_RADIUS_M = 6371000;
 const CARDINALS = ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'];
 const SOS_COORDS_RE = /^SOS[\s·:]*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/i;
+const SOS_CANCEL_RE = /^SOS\s+CANCEL(?:\s*·\s*|\s+)(\d+)\s*$/i;
 const TRACK_RE =
   /^TRACK(REQ|ACK)\s+(\d+)\s+(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s+±\s*(\d+(?:\.\d+)?)\s*m\s+alt\s+(-?\d+(?:\.\d+)?)\s*m\s+dist\s+(\d+(?:\.\d+)?)\s*m\s+brg\s+(\d+(?:\.\d+)?)\s*°/i;
 
@@ -139,6 +140,22 @@ export function parseSosText(value) {
     altitude: altitudeMatch ? Number(altitudeMatch[1]) : null,
     clock: clockMatch ? clockMatch[1] : null,
   };
+}
+
+export function formatSosCancelText(msgId) {
+  return `SOS CANCEL · ${Number(msgId) >>> 0}`;
+}
+
+export function parseSosCancelText(value) {
+  const match = SOS_CANCEL_RE.exec(String(value ?? '').trim());
+  if (!match) {
+    return null;
+  }
+  const msgId = Number(match[1]);
+  if (!Number.isFinite(msgId)) {
+    return null;
+  }
+  return { msgId: msgId >>> 0 };
 }
 
 export function formatTrackText(kind, reqId, fix, route) {

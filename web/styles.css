@@ -1159,6 +1159,15 @@ body.map-controls-hidden .map-expand-btn {
   text-transform: uppercase;
 }
 
+.msg-sos-cancel {
+  border-color: rgba(146, 161, 178, 0.4);
+  background: linear-gradient(150deg, rgba(146, 161, 178, 0.12), rgba(22, 32, 45, 0.96));
+}
+
+.msg-sos-cancel .msg-pin {
+  color: var(--muted);
+}
+
 .msg-track {
   border-color: rgba(90, 169, 255, 0.5);
   background: linear-gradient(150deg, rgba(90, 169, 255, 0.12), rgba(22, 32, 45, 0.96));
@@ -1323,6 +1332,14 @@ body.map-controls-hidden .map-expand-btn {
   font-size: 64px;
   font-weight: 800;
   line-height: 1;
+}
+
+.track-stop-modal {
+  border-color: rgba(95, 165, 255, 0.55);
+}
+
+.track-stop-modal .modal-card h2 {
+  color: var(--accent);
 }
 
 .mob-modal {

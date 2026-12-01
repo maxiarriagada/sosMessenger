@@ -8,9 +8,11 @@ import {
   formatHeading,
   formatMeters,
   formatRelative,
+  formatSosCancelText,
   formatTrackText,
   normalizeHeading,
   normalizeSigned,
+  parseSosCancelText,
   parseSosText,
   parseTrackText,
   relativeBearing,
@@ -119,6 +121,20 @@ test('parseSosText rejects invalid or unrelated messages', () => {
   assert.equal(parseSosText('Mensaje normal'), null);
   assert.equal(parseSosText('SOS · 95,10'), null);
   assert.equal(parseSosText('SOS · -34.6,-181'), null);
+});
+
+test('formatSosCancelText and parseSosCancelText roundtrip', () => {
+  const text = formatSosCancelText(4242);
+  assert.equal(text, 'SOS CANCEL · 4242');
+  assert.deepEqual(parseSosCancelText(text), { msgId: 4242 });
+  assert.equal(parseSosText(text), null);
+});
+
+test('parseSosCancelText rejects invalid or unrelated messages', () => {
+  assert.equal(parseSosCancelText('SOS CANCEL'), null);
+  assert.equal(parseSosCancelText('SOS CANCEL ·'), null);
+  assert.equal(parseSosCancelText('SOS · -34.6,-58.4'), null);
+  assert.equal(parseSosCancelText('Mensaje normal'), null);
 });
 
 test('formatTrackText and parseTrackText roundtrip', () => {

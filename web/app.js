@@ -6,8 +6,10 @@ import {
   formatHeading,
   formatMeters,
   formatRelative,
+  formatSosCancelText,
   formatTrackText,
   normalizeHeading,
+  parseSosCancelText,
   parseSosText,
   parseTrackText,
   relativeBearing,
@@ -51,6 +53,26 @@ function loadSeenSos() {
 function persistSeenSos() {
   try {
     localStorage.setItem(SOS_SEEN_KEY, JSON.stringify([...state.seenSosKeys]));
+  } catch (_) {}
+}
+
+function loadSosCancelled() {
+  try {
+    const decoded = JSON.parse(localStorage.getItem(SOS_CANCELLED_KEY) || '[]');
+    if (!Array.isArray(decoded)) {
+      return new Set();
+    }
+    return new Set(
+      decoded.map((value) => Number(value) >>> 0).filter((value) => Number.isFinite(value)),
+    );
+  } catch (_) {
+    return new Set();
+  }
+}
+
+function persistSosCancelled() {
+  try {
+    localStorage.setItem(SOS_CANCELLED_KEY, JSON.stringify([...state.sosCancelled]));
   } catch (_) {}
 }
 
@@ -103,6 +125,17 @@ function sosMessageKey(message) {
   return `sos:${message.msgId}:${message.from}:${message.fromBootId}`;
 }
 
+function findSosCancelMessage(message) {
+  return (
+    chat.messages.find(
+      (item) =>
+        !item.outgoing &&
+        item.from === message.from &&
+        parseSosCancelText(item.text)?.msgId === message.msgId,
+    ) || null
+  );
+}
+
 function getSosEntries() {
   const entries = [];
   for (const message of chat.messages) {
@@ -113,6 +146,7 @@ function getSosEntries() {
     if (!parsed) {
       continue;
     }
+    const cancelMessage = findSosCancelMessage(message);
     entries.push({
       ...parsed,
       key: sosMessageKey(message),
@@ -120,13 +154,19 @@ function getSosEntries() {
       from: message.from || 'peer',
       sentAt: message.sentAt,
       text: message.text,
+      canceled: Boolean(cancelMessage),
+      cancelMessage,
     });
   }
   return entries.sort((a, b) => Date.parse(b.sentAt) - Date.parse(a.sentAt));
 }
 
 function currentSosAlert() {
-  return getSosEntries().find((entry) => !state.seenSosKeys.has(entry.key)) || null;
+  return (
+    getSosEntries().find(
+      (entry) => !entry.canceled && !state.seenSosKeys.has(entry.key),
+    ) || null
+  );
 }
 
 function markSosSeen(entry) {
@@ -229,6 +269,8 @@ function getFreshTrackFix() {
 const NODE_STALE_MS = 8000;
 const PEER_STALE_MS = 15000;
 const SOS_SEEN_KEY = 'lm_sos_seen_v1';
+const SOS_CANCELLED_KEY = 'lm_sos_cancelled_v1';
+const OWN_SOS_KEY = 'lm_own_sos_v1';
 const TRACK_REPLIED_KEY = 'lm_track_replied_v1';
 const MOB_WAYPOINT_KEY = 'lm_mob_waypoint_v1';
 const VESSEL_KEY = 'lm_vessel_v1';
@@ -262,6 +304,8 @@ const state = {
   sending: false,
   sosSending: false,
   sosActive: false,
+  sosActiveMsgId: null,
+  sosCancelled: loadSosCancelled(),
   sosCountdownTimer: null,
   installPrompt: null,
   toastTimer: null,
@@ -293,6 +337,7 @@ const state = {
   offlineDownload: null,
   pendingOfflineFit: false,
   navTarget: loadPreference('lm_nav_target_v1', null),
+  pendingClearNavTarget: null,
   showAllNodes: loadPreference('lm_show_all_nodes_v1', false),
   mapExpanded: false,
   mapControlsVisible: true,
@@ -318,6 +363,7 @@ const state = {
 function init() {
   chat.addEventListener('change', onChatChange);
   chat.load();
+  restoreOwnSosSession();
   bindEvents();
   ble.addEventListener('state', onBleState);
   ble.addEventListener('text', onIncomingText);
@@ -384,13 +430,10 @@ function bindEvents() {
   $('mobBtn')?.addEventListener('click', markMobWaypoint);
   $('mobCancelConfirm')?.addEventListener('click', deactivateMob);
   $('mobCancelKeep')?.addEventListener('click', () => closeDialog('mobCancelModal'));
-  $('navTargetSelect').addEventListener('change', (event) => {
-    state.navTarget = event.target.value || null;
-    savePreference('lm_nav_target_v1', state.navTarget);
-    const snapshot = ble.snapshot();
-    renderNavigation(snapshot);
-    renderMap(snapshot);
-  });
+  $('navTargetSelect').addEventListener('change', onNavTargetChange);
+  $('trackStopConfirm')?.addEventListener('click', confirmStopTracking);
+  $('trackStopCancel')?.addEventListener('click', cancelStopTracking);
+  $('trackStopModal')?.addEventListener('close', onTrackStopModalClose);
   $('showAllNodes').addEventListener('change', (event) => {
     state.showAllNodes = event.target.checked;
     savePreference('lm_show_all_nodes_v1', state.showAllNodes);
@@ -463,8 +506,9 @@ function onIncomingText(event) {
   const message = event.detail;
   const before = chat.count;
   const sos = parseSosText(message.text);
+  const sosCancel = parseSosCancelText(message.text);
   const track = parseTrackText(message.text);
-  if (sos || track) {
+  if (sos || sosCancel || track) {
     state.scrollChatTop = true;
   }
   chat.addIncoming(message);
@@ -476,7 +520,9 @@ function onIncomingText(event) {
     state.unread += 1;
     notifyMessage(message);
   }
-  if (sos) {
+  if (sosCancel) {
+    handleSosCancelMessage(message, sosCancel);
+  } else if (sos) {
     toast(`SOS recibido de ${message.from || 'peer'}`);
   } else if (track) {
     toast(
@@ -497,6 +543,14 @@ function onAck(event) {
 }
 
 function onChatChange() {
+  if (
+    state.sosActiveMsgId != null &&
+    !chat.messages.some(
+      (message) => message.outgoing && message.msgId === state.sosActiveMsgId,
+    )
+  ) {
+    setSosActive(false);
+  }
   renderChatMeta();
   renderMessages();
   renderTabs();
@@ -1231,7 +1285,7 @@ function findNavTarget(snapshot) {
   }
   if (state.navTarget.startsWith('sos:')) {
     const entry = getSosEntries().find((item) => item.key === state.navTarget);
-    if (!entry) {
+    if (!entry || entry.canceled) {
       return null;
     }
     const position = sosTargetPosition(entry);
@@ -1288,7 +1342,10 @@ function findNavTarget(snapshot) {
 function navOptionLabel(id, peers, origin) {
   if (id.startsWith('sos:')) {
     const entry = getSosEntries().find((item) => item.key === id);
-    return entry ? `SOS ${entry.from} · ${formatCoords(entry)}` : 'SOS · sin datos';
+    if (!entry) {
+      return 'SOS · sin datos';
+    }
+    return `SOS ${entry.from} · ${formatCoords(entry)}${entry.canceled ? ' · cancelado' : ''}`;
   }
   if (id.startsWith('track:')) {
     const entry = findTrackTargetEntry(id);
@@ -1350,32 +1407,64 @@ function navRoute(label, origin, target, heading, primary) {
 
 function renderNavigation(snapshot) {
   const peers = (snapshot.peers || []).filter((peer) => peer && peer.id);
+  const sosEntries = getSosEntries();
   const select = $('navTargetSelect');
+  if (state.navTarget?.startsWith('sos:')) {
+    const entry = sosEntries.find((item) => item.key === state.navTarget);
+    if (!entry || entry.canceled) {
+      state.navTarget = '';
+      savePreference('lm_nav_target_v1', '');
+    }
+  }
+  if (
+    state.navTarget?.startsWith('mob:') &&
+    state.mobWaypoint?.id !== state.navTarget
+  ) {
+    state.navTarget = '';
+    savePreference('lm_nav_target_v1', '');
+  }
   const ids = peers.map((peer) => peer.id);
   if (state.mobWaypoint?.id && !ids.includes(state.mobWaypoint.id)) {
     ids.push(state.mobWaypoint.id);
   }
+  for (const entry of sosEntries) {
+    if (!ids.includes(entry.key)) {
+      ids.push(entry.key);
+    }
+  }
   if (state.navTarget && !ids.includes(state.navTarget)) {
     ids.unshift(state.navTarget);
   }
-  const signature = ids.join('|');
+  const signature = `none|${ids.join('|')}`;
   if (signature !== state.navSignature) {
     state.navSignature = signature;
     clear(select);
+    const none = document.createElement('option');
+    none.value = '';
+    none.textContent = 'Sin objetivo';
+    select.append(none);
     for (const id of ids) {
       const option = document.createElement('option');
       option.value = id;
       select.append(option);
     }
   }
-  if (!state.navTarget && peers.length > 0) {
+  if (state.navTarget === null && peers.length > 0) {
     state.navTarget = peers[0].id;
     savePreference('lm_nav_target_v1', state.navTarget);
   }
   for (const option of Array.from(select.options)) {
-    option.textContent = navOptionLabel(option.value, peers, state.lastFix);
+    option.textContent = option.value
+      ? navOptionLabel(option.value, peers, state.lastFix)
+      : 'Sin objetivo';
+    if (option.value.startsWith('sos:')) {
+      const entry = sosEntries.find((item) => item.key === option.value);
+      option.disabled = Boolean(entry?.canceled);
+    } else {
+      option.disabled = false;
+    }
   }
-  select.value = state.navTarget || '';
+  select.value = state.navTarget ?? '';
   select.disabled = ids.length === 0;
   $('showAllNodes').checked = state.showAllNodes;
 
@@ -1392,9 +1481,14 @@ function renderNavigation(snapshot) {
 
   if (!target) {
     setBadge($('navBadge'), 'SIN OBJETIVO', 'muted');
-    $('navHint').textContent = 'Sin peers en la red.';
+    const hasTargets = ids.length > 0;
+    $('navHint').textContent = hasTargets
+      ? 'Sin objetivo seleccionado.'
+      : 'Sin peers en la red.';
     empty.hidden = false;
-    empty.textContent = 'Conectá el nodo para ver objetivos disponibles.';
+    empty.textContent = hasTargets
+      ? 'Elegí un objetivo para navegar.'
+      : 'Conectá el nodo para ver objetivos disponibles.';
     $('navCompass').classList.add('compass-empty');
     $('navNeedle').style.transform = 'translate(-50%, -100%) rotate(0deg)';
     return;
@@ -1970,14 +2064,21 @@ function renderMessages() {
   for (const message of ordered) {
     const sos = sosByKey.get(sosMessageKey(message));
     const track = parseTrackText(message.text);
+    const sosCancel = parseSosCancelText(message.text);
     const trackKey = track ? trackMessageKey(message, track) : null;
     const item = document.createElement('div');
     item.className = `msg ${message.outgoing ? 'msg-outgoing' : 'msg-incoming'}`;
     if (track) {
       item.classList.add('msg-track');
     }
+    if (sosCancel) {
+      item.classList.add('msg-sos-cancel');
+    }
     if (sos) {
       item.classList.add('msg-sos');
+      if (sos.canceled) {
+        item.classList.add('msg-sos-cancel');
+      }
       item.tabIndex = 0;
       item.setAttribute('role', 'button');
       const open = () => {
@@ -2008,7 +2109,9 @@ function renderMessages() {
     if (sos) {
       const pin = document.createElement('div');
       pin.className = 'msg-pin';
-      pin.textContent = 'SOS · tocá para ver opciones';
+      pin.textContent = sos.canceled
+        ? 'SOS · cancelado'
+        : 'SOS · tocá para ver opciones';
       pins.push(pin);
     }
     if (track) {
@@ -2914,7 +3017,7 @@ async function queueText(text, options) {
   chat.addOutgoing(packet, LM_CHAT_STATUS.pending);
   if (!ble.connected || !ble.status) {
     toast(offlineMessage || 'Mensaje guardado; se enviará al reconectar el nodo original');
-    return true;
+    return packet;
   }
   state.sending = true;
   renderChatMeta();
@@ -2930,7 +3033,7 @@ async function queueText(text, options) {
     state.sending = false;
     renderChatMeta();
   }
-  return true;
+  return packet;
 }
 
 async function sendText() {
@@ -3012,11 +3115,28 @@ function closeDialog(id) {
   }
 }
 
-function setSosActive(active) {
+function setSosActive(active, msgId = null) {
   state.sosActive = Boolean(active);
+  state.sosActiveMsgId = state.sosActive && msgId != null ? Number(msgId) >>> 0 : null;
+  savePreference(OWN_SOS_KEY, state.sosActiveMsgId);
   const button = $('sosBtn');
   button?.classList.toggle('nav-btn-sos-active', state.sosActive);
   button?.setAttribute('aria-label', state.sosActive ? 'Cancelar SOS' : 'Enviar SOS');
+}
+
+function restoreOwnSosSession() {
+  const stored = Number(loadPreference(OWN_SOS_KEY, null));
+  if (!Number.isFinite(stored) || stored <= 0) {
+    return;
+  }
+  const message = chat.messages.find(
+    (item) => item.outgoing && item.msgId === stored,
+  );
+  if (!message) {
+    savePreference(OWN_SOS_KEY, null);
+    return;
+  }
+  setSosActive(true, stored);
 }
 
 function clearSosCountdown() {
@@ -3027,11 +3147,31 @@ function clearSosCountdown() {
   closeDialog('sosCountdownModal');
 }
 
-function cancelSos() {
+async function cancelSos() {
+  const msgId = state.sosActiveMsgId;
   clearSosCountdown();
   closeDialog('sosCancelModal');
   setSosActive(false);
-  toast('SOS cancelado');
+  if (msgId == null) {
+    toast('SOS cancelado');
+    return;
+  }
+  const alreadyCancelled = state.sosCancelled.has(msgId);
+  state.sosCancelled.add(msgId);
+  persistSosCancelled();
+  if (alreadyCancelled) {
+    toast('SOS cancelado');
+    return;
+  }
+  const packet = await queueText(formatSosCancelText(msgId), {
+    broadcast: true,
+    target: '*',
+    successMessage: 'SOS cancelado y aviso enviado',
+    offlineMessage: 'SOS cancelado; el aviso se enviará al reconectar',
+  });
+  if (!packet) {
+    toast('SOS cancelado');
+  }
 }
 
 function onSosButtonClick() {
@@ -3075,7 +3215,7 @@ async function sendSos() {
   }
   const button = $('sosBtn');
   const label = button?.querySelector('.nav-label');
-  let sosQueued = false;
+  let sosPacket = null;
   state.sosSending = true;
   if (button) {
     button.disabled = true;
@@ -3090,13 +3230,12 @@ async function sendSos() {
       toast('No se pudo obtener tu ubicación para el SOS');
       return;
     }
-    await queueText(formatSosText(fix), {
+    sosPacket = await queueText(formatSosText(fix), {
       broadcast: true,
       target: '*',
       successMessage: 'SOS broadcast enviado',
       offlineMessage: 'SOS guardado; se enviará al reconectar',
     });
-    sosQueued = true;
   } finally {
     state.sosSending = false;
     if (button) {
@@ -3106,16 +3245,11 @@ async function sendSos() {
     if (label) {
       label.textContent = 'SOS';
     }
-    setSosActive(sosQueued);
+    setSosActive(Boolean(sosPacket), sosPacket?.msgId ?? null);
   }
 }
 
-function openSosModal(entry) {
-  const modal = $('sosModal');
-  if (!modal || !entry) {
-    return;
-  }
-  state.activeSosEntry = entry;
+function renderSosModal(entry) {
   $('sosModalMeta').textContent = `De ${entry.from} · ${formatTime(entry.sentAt)}`;
   $('sosModalText').textContent = entry.text;
   const parts = [formatCoords(entry)];
@@ -3126,17 +3260,36 @@ function openSosModal(entry) {
     parts.push(`alt ${Math.round(entry.altitude)} m`);
   }
   $('sosModalCoords').textContent = parts.join(' · ');
+  const title = $('sosModalTitle');
+  if (title) {
+    title.textContent = entry.canceled ? 'SOS cancelado' : 'SOS recibido';
+  }
   const key = `${entry.message.msgId}:${entry.from}`;
   const ack = getTrackEntry(key, 'ACK');
   const req = getTrackEntry(key, 'REQ');
   const status = $('sosTrackStatus');
   if (status) {
-    status.textContent = ack
-      ? `Confirmado por ${ack.peerId}: ${formatMeters(ack.distance)} · rumbo ${formatHeading(ack.bearing)}`
-      : req
-        ? 'Trackeo enviado; esperando confirmación del emisor.'
-        : 'Tocá Trackear para pedir la posición actual del emisor.';
+    status.textContent = entry.canceled
+      ? 'Este SOS fue cancelado por el emisor.'
+      : ack
+        ? `Confirmado por ${ack.peerId}: ${formatMeters(ack.distance)} · rumbo ${formatHeading(ack.bearing)}`
+        : req
+          ? 'Trackeo enviado; esperando confirmación del emisor.'
+          : 'Tocá Trackear para pedir la posición actual del emisor.';
   }
+  const trackButton = $('sosTrackBtn');
+  if (trackButton) {
+    trackButton.disabled = entry.canceled;
+  }
+}
+
+function openSosModal(entry) {
+  const modal = $('sosModal');
+  if (!modal || !entry) {
+    return;
+  }
+  state.activeSosEntry = entry;
+  renderSosModal(entry);
   if (typeof modal.showModal === 'function') {
     modal.showModal();
   } else {
@@ -3144,7 +3297,35 @@ function openSosModal(entry) {
   }
 }
 
+function handleSosCancelMessage(message, parsed) {
+  const entry = getSosEntries().find(
+    (item) => item.message.msgId === parsed.msgId && item.from === message.from,
+  );
+  if (!entry) {
+    return;
+  }
+  state.sosCancelled.add(parsed.msgId);
+  persistSosCancelled();
+  if (state.navTarget === entry.key) {
+    state.navTarget = '';
+    state.navSignature = '';
+    savePreference('lm_nav_target_v1', '');
+  }
+  if (state.activeSosEntry?.key === entry.key) {
+    state.activeSosEntry = entry;
+    renderSosModal(entry);
+  }
+  const snapshot = ble.snapshot();
+  renderNavigation(snapshot);
+  renderMap(snapshot);
+  renderTabs();
+  toast(`SOS cancelado por ${message.from || 'peer'}`);
+}
+
 async function respondToTrackRequest(message, parsed) {
+  if (state.sosCancelled.has(Number(parsed.reqId) >>> 0)) {
+    return;
+  }
   const key = `${parsed.reqId}:${message.to}`;
   if (state.trackReplied.has(key)) {
     return;
@@ -3169,6 +3350,10 @@ async function respondToTrackRequest(message, parsed) {
 }
 
 async function sendTrackRequest(entry) {
+  if (entry.canceled) {
+    toast('Ese SOS fue cancelado');
+    return;
+  }
   const key = `${entry.message.msgId}:${entry.from}`;
   const recent = getTrackEntries().find(
     (item) =>
@@ -3218,9 +3403,102 @@ function focusNavTarget(id) {
   });
 }
 
+function applyNavTarget(value) {
+  state.navTarget = value;
+  state.navSignature = '';
+  savePreference('lm_nav_target_v1', value);
+  const snapshot = ble.snapshot();
+  renderNavigation(snapshot);
+  renderMap(snapshot);
+  renderTabs();
+}
+
+function isTrackingTarget(value) {
+  return Boolean(
+    value &&
+      (value.startsWith('sos:') ||
+        value.startsWith('track:') ||
+        value.startsWith('mob:')),
+  );
+}
+
+function onNavTargetChange(event) {
+  const select = event.target;
+  const value = select.value;
+  const current = state.navTarget;
+  if (!value && isTrackingTarget(current)) {
+    select.value = current;
+    openTrackStopModal(current);
+    return;
+  }
+  applyNavTarget(value);
+  if (value.startsWith('sos:')) {
+    const entry = getSosEntries().find((item) => item.key === value);
+    if (entry && !entry.canceled) {
+      sendTrackRequest(entry);
+    }
+  }
+}
+
+function openTrackStopModal(target) {
+  state.pendingClearNavTarget = target;
+  const isMob = target.startsWith('mob:');
+  const isSos = target.startsWith('sos:');
+  let from = 'el peer';
+  if (isSos) {
+    from =
+      getSosEntries().find((item) => item.key === target)?.from || from;
+  } else if (target.startsWith('track:')) {
+    from = findTrackTargetEntry(target)?.peerId || from;
+  }
+  $('trackStopTitle').textContent = isMob
+    ? 'Dejar de trackear MOB'
+    : isSos
+      ? 'Dejar de trackear SOS'
+      : 'Dejar de trackear';
+  $('trackStopText').textContent = isMob
+    ? '¿Desea dejar de trackear el MOB?'
+    : isSos
+      ? `Dejará de trackear el SOS de ${from}. El SOS seguirá en el listado y el historial.`
+      : `Dejará de trackear el seguimiento de ${from}.`;
+  openDialog('trackStopModal');
+}
+
+function confirmStopTracking() {
+  const target = state.pendingClearNavTarget;
+  state.pendingClearNavTarget = null;
+  closeDialog('trackStopModal');
+  applyNavTarget('');
+  toast(
+    target?.startsWith('mob:')
+      ? 'MOB sin seguimiento'
+      : target?.startsWith('sos:')
+        ? 'SOS sin seguimiento'
+        : 'Seguimiento detenido',
+  );
+}
+
+function cancelStopTracking() {
+  state.pendingClearNavTarget = null;
+  closeDialog('trackStopModal');
+  renderNavigation(ble.snapshot());
+}
+
+function onTrackStopModalClose() {
+  if (!state.pendingClearNavTarget) {
+    return;
+  }
+  state.pendingClearNavTarget = null;
+  renderNavigation(ble.snapshot());
+}
+
 function trackActiveSos() {
   const entry = state.activeSosEntry;
   if (!entry) {
+    return;
+  }
+  if (entry.canceled) {
+    toast('Ese SOS fue cancelado');
     return;
   }
   sendTrackRequest(entry);
@@ -3274,9 +3552,9 @@ function markMobWaypoint() {
 
 function deactivateMob() {
   closeDialog('mobCancelModal');
-  state.navTarget = null;
+  state.navTarget = '';
   state.navSignature = '';
-  savePreference('lm_nav_target_v1', null);
+  savePreference('lm_nav_target_v1', '');
   const snapshot = ble.snapshot();
   renderNavigation(snapshot);
   renderMap(snapshot);
@@ -3302,7 +3580,7 @@ function registerServiceWorker() {
     return;
   }
   navigator.serviceWorker
-    .register('./service-worker.js?v=28', { updateViaCache: 'none' })
+    .register('./service-worker.js?v=29', { updateViaCache: 'none' })
     .catch(() => {});
 }
 
