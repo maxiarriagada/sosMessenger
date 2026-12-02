@@ -16,6 +16,13 @@ import {
   routeInfo,
 } from './lm_geo.js';
 import {
+  parseTrackFile,
+  distanceToTrackMeters,
+  nextTrackTarget,
+  trackProgress,
+} from './lm_track.js';
+import { putTrack, getTrack, deleteTrack } from './lm_track_store.js';
+import {
   LM_TEXT_FLAG_BROADCAST,
   encodeGpsPacket,
   encodeTextPacket,
@@ -224,6 +231,251 @@ function findTrackTargetEntry(id) {
   return entries.find((entry) => entry.key === key) || null;
 }
 
+function getFileTrackNavTarget() {
+  const track = state.activeTrack;
+  if (!track || !Array.isArray(track.points) || track.points.length < 2) return null;
+  const fix = state.lastFix;
+  const next = nextTrackTarget(track.points, state.trackProgressIndex, fix?.lat, fix?.lon, state.trackArrivalRadiusM);
+  if (!next) return null;
+  if (next.index !== state.trackProgressIndex) {
+    state.trackProgressIndex = next.index;
+  }
+  const progress = trackProgress(track.points, state.trackProgressIndex);
+  const offTrack = fix ? distanceToTrackMeters(track.points, fix.lat, fix.lon) : NaN;
+  return {
+    id: `filetrack:${track.id}`,
+    from: track.name || 'Track',
+    isFileTrack: true,
+    hasFix: true,
+    lat: next.point.lat,
+    lon: next.point.lon,
+    text: `${track.format.toUpperCase()} · ${track.name}`,
+    fixAgeMs: null,
+    trackProgress: progress,
+    trackOffRoute: offTrack,
+    trackCompleted: Boolean(next.completed),
+    trackPointIndex: next.index,
+  };
+}
+
+async function restoreActiveTrack() {
+  const id = state.activeTrackId;
+  if (!id) return;
+  try {
+    const track = await getTrack(id);
+    if (track?.points?.length >= 2) {
+      state.activeTrack = track;
+      state.trackProgressIndex = 0;
+      state.trackCompletedNotified = false;
+      state.mapHasCentered = false;
+    } else {
+      state.activeTrackId = null;
+      savePreference(ACTIVE_TRACK_KEY, null);
+    }
+  } catch (_) {}
+}
+
+function advanceTrackProgress() {
+  const track = state.activeTrack;
+  if (!track?.points?.length || !state.trackFollowEnabled || !state.lastFix) return;
+  const next = nextTrackTarget(
+    track.points,
+    state.trackProgressIndex,
+    state.lastFix.lat,
+    state.lastFix.lon,
+    state.trackArrivalRadiusM,
+  );
+  if (next && next.index > state.trackProgressIndex) {
+    state.trackProgressIndex = next.index;
+  }
+  if (next?.completed && !state.trackCompletedNotified) {
+    state.trackCompletedNotified = true;
+    toast('Track completado');
+  }
+}
+
+async function onTrackFileSelected(event) {
+  const file = event.target.files?.[0];
+  event.target.value = '';
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const parsed = parseTrackFile(file.name, text);
+    if (!parsed.points || parsed.points.length < 2) {
+      if (parsed.hasGxTrack) {
+        toast('KML no compatible: usar LineString o GPX');
+      } else {
+        toast('No se encontraron puntos de track en el archivo');
+      }
+      return;
+    }
+    const id = `track_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const track = { id, ...parsed, createdAt: new Date().toISOString() };
+    const wasFollowing = state.trackFollowEnabled;
+    if (state.activeTrack?.id) {
+      try { await deleteTrack(state.activeTrack.id); } catch (_) {}
+    }
+    await putTrack(track);
+    state.activeTrack = track;
+    state.activeTrackId = id;
+    state.trackProgressIndex = 0;
+    state.trackCompletedNotified = false;
+    state.trackFollowEnabled = wasFollowing;
+    if (wasFollowing) {
+      state.navTarget = `filetrack:${id}`;
+      savePreference('lm_nav_target_v1', state.navTarget);
+    } else if (state.navTarget?.startsWith('filetrack:')) {
+      state.navTarget = '';
+      savePreference('lm_nav_target_v1', '');
+    }
+    savePreference(ACTIVE_TRACK_KEY, id);
+    savePreference(TRACK_FOLLOW_KEY, state.trackFollowEnabled);
+    state.mapHasCentered = false;
+    toast(`Track cargado: ${track.name} · ${track.points.length} puntos`);
+    render();
+    const snapshot = ble.snapshot();
+    renderNavigation(snapshot);
+    renderMap(snapshot);
+  } catch (err) {
+    toast('No se pudo cargar el track');
+  }
+}
+
+function toggleTrackFollow() {
+  if (!state.activeTrack) {
+    toast('Cargá un track primero');
+    return;
+  }
+  if (state.trackFollowEnabled) {
+    state.trackFollowEnabled = false;
+    savePreference(TRACK_FOLLOW_KEY, false);
+    if (state.navTarget === `filetrack:${state.activeTrack.id}`) {
+      applyNavTarget('');
+    }
+    toast('Seguimiento de track detenido');
+  } else {
+    state.trackFollowEnabled = true;
+    state.trackProgressIndex = 0;
+    state.trackCompletedNotified = false;
+    savePreference(TRACK_FOLLOW_KEY, true);
+    applyNavTarget(`filetrack:${state.activeTrack.id}`);
+    toast('Siguiendo track');
+  }
+  render();
+}
+
+async function clearActiveTrack() {
+  if (!state.activeTrack) return;
+  const id = state.activeTrack.id;
+  try { await deleteTrack(id); } catch (_) {}
+  if (state.navTarget === `filetrack:${id}`) {
+    state.navTarget = '';
+    savePreference('lm_nav_target_v1', '');
+  }
+  state.activeTrack = null;
+  state.activeTrackId = null;
+  state.trackFollowEnabled = false;
+  state.trackProgressIndex = 0;
+  state.trackCompletedNotified = false;
+  savePreference(ACTIVE_TRACK_KEY, null);
+  savePreference(TRACK_FOLLOW_KEY, false);
+  clearTrackLayers();
+  toast('Track eliminado');
+  render();
+  const snapshot = ble.snapshot();
+  renderNavigation(snapshot);
+  renderMap(snapshot);
+}
+
+function clearTrackLayers() {
+  if (state.trackLayer) { state.trackLayer.remove(); state.trackLayer = null; }
+  if (state.trackProgressLayer) { state.trackProgressLayer.remove(); state.trackProgressLayer = null; }
+  if (state.trackNextMarker) { state.trackNextMarker.remove(); state.trackNextMarker = null; }
+}
+
+function renderTrackPanel() {
+  const info = $('trackInfo');
+  if (!info) return;
+  const followBtn = $('trackFollowBtn');
+  const clearBtn = $('trackClearBtn');
+  const track = state.activeTrack;
+  if (!track) {
+    info.textContent = 'Cargá un archivo GPX o KML para navegar el recorrido.';
+    info.classList.remove('track-info-active');
+    followBtn.disabled = true;
+    followBtn.textContent = 'Seguir track';
+    followBtn.classList.remove('btn-track-active');
+    clearBtn.disabled = true;
+    return;
+  }
+  const progress = trackProgress(track.points, state.trackProgressIndex);
+  const status = state.trackFollowEnabled
+    ? `Siguiendo · ${progress.index + 1}/${progress.totalPoints} · restan ${formatMeters(progress.remainingDistance)}`
+    : `Cargado · ${formatMeters(progress.totalDistance)} · seguimiento detenido`;
+  info.textContent = `${track.name} · ${track.format.toUpperCase()} · ${track.points.length} puntos · ${status}`;
+  info.classList.add('track-info-active');
+  followBtn.disabled = false;
+  followBtn.textContent = state.trackFollowEnabled ? 'Detener track' : 'Seguir track';
+  followBtn.classList.toggle('btn-track-active', state.trackFollowEnabled);
+  clearBtn.disabled = false;
+}
+
+function renderTrackLayers(map) {
+  const track = state.activeTrack;
+  if (!track?.points?.length) {
+    clearTrackLayers();
+    return;
+  }
+  const latlngs = track.points.map((point) => [point.lat, point.lon]);
+  if (!state.trackLayer) {
+    state.trackLayer = L.polyline(latlngs, {
+      className: 'track-line',
+      color: '#5aa9ff',
+      weight: 4,
+      opacity: 0.78,
+      lineJoin: 'round',
+    }).addTo(map);
+  } else {
+    state.trackLayer.setLatLngs(latlngs);
+    if (!map.hasLayer(state.trackLayer)) state.trackLayer.addTo(map);
+  }
+  const idx = Math.max(0, Math.min(state.trackProgressIndex, latlngs.length - 1));
+  const done = idx > 0 ? latlngs.slice(0, idx + 1) : [];
+  if (done.length >= 2) {
+    if (!state.trackProgressLayer) {
+      state.trackProgressLayer = L.polyline(done, {
+        className: 'track-progress-line',
+        color: '#3ddc97',
+        weight: 6,
+        opacity: 1,
+        lineCap: 'round',
+      }).addTo(map);
+    } else {
+      state.trackProgressLayer.setLatLngs(done);
+      if (!map.hasLayer(state.trackProgressLayer)) state.trackProgressLayer.addTo(map);
+    }
+  } else if (state.trackProgressLayer) {
+    state.trackProgressLayer.remove();
+    state.trackProgressLayer = null;
+  }
+  const nextPoint = track.points[idx];
+  if (!nextPoint) return;
+  if (!state.trackNextMarker) {
+    state.trackNextMarker = L.circleMarker([nextPoint.lat, nextPoint.lon], {
+      className: 'track-next-marker',
+      radius: 7,
+      color: '#ffffff',
+      weight: 3,
+      fillColor: '#3ddc97',
+      fillOpacity: 1,
+    }).addTo(map);
+    state.trackNextMarker.bindTooltip('Próximo punto', { direction: 'top', offset: [0, -8] });
+  } else {
+    state.trackNextMarker.setLatLng([nextPoint.lat, nextPoint.lon]);
+    if (!map.hasLayer(state.trackNextMarker)) state.trackNextMarker.addTo(map);
+  }
+}
+
 function getOwnSosFix(reqId) {
   const message = chat.messages.find(
     (item) => item.outgoing && item.msgId === reqId && parseSosText(item.text),
@@ -276,6 +528,9 @@ const MOB_WAYPOINT_KEY = 'lm_mob_waypoint_v1';
 const VESSEL_KEY = 'lm_vessel_v1';
 const VESSEL_TRIP_KEY = 'lm_vessel_trip_v1';
 const MAP_CENTER_KEY = 'lm_map_center_v1';
+const ACTIVE_TRACK_KEY = 'lm_active_track_id_v1';
+const TRACK_FOLLOW_KEY = 'lm_track_follow_v1';
+const TRACK_RADIUS_KEY = 'lm_track_radius_v1';
 const DEFAULT_MAP_CENTER = [-34.6037, -58.3816];
 const DEFAULT_MAP_ZOOM = 11;
 const ble = new LmBle();
@@ -339,6 +594,15 @@ const state = {
   navTarget: loadPreference('lm_nav_target_v1', null),
   pendingClearNavTarget: null,
   showAllNodes: loadPreference('lm_show_all_nodes_v1', false),
+  activeTrack: null,
+  activeTrackId: loadPreference(ACTIVE_TRACK_KEY, null),
+  trackFollowEnabled: loadPreference(TRACK_FOLLOW_KEY, false),
+  trackProgressIndex: 0,
+  trackArrivalRadiusM: loadPreference(TRACK_RADIUS_KEY, 25),
+  trackLayer: null,
+  trackProgressLayer: null,
+  trackNextMarker: null,
+  trackCompletedNotified: false,
   mapExpanded: false,
   mapControlsVisible: true,
   mapControlsTimer: null,
@@ -364,6 +628,9 @@ function init() {
   chat.addEventListener('change', onChatChange);
   chat.load();
   restoreOwnSosSession();
+  restoreActiveTrack().then(() => {
+    if (state.activeTrack) render();
+  });
   bindEvents();
   ble.addEventListener('state', onBleState);
   ble.addEventListener('text', onIncomingText);
@@ -404,6 +671,10 @@ function bindEvents() {
     setWakeLock(event.target.checked);
   });
   $('mapCenterBtn').addEventListener('click', requestMapCenter);
+  $('loadTrackBtn')?.addEventListener('click', () => $('trackFileInput')?.click());
+  $('trackFileInput')?.addEventListener('change', onTrackFileSelected);
+  $('trackFollowBtn')?.addEventListener('click', toggleTrackFollow);
+  $('trackClearBtn')?.addEventListener('click', clearActiveTrack);
   $('mapExpandBtn')?.addEventListener('click', toggleMapExpanded);
   window.addEventListener('online', onNetworkStatusChange);
   window.addEventListener('offline', onNetworkStatusChange);
@@ -702,6 +973,7 @@ function render() {
   renderConnection(snapshot);
   renderNode(snapshot);
   renderGps();
+  renderTrackPanel();
   renderPeers(snapshot);
   renderNavigation(snapshot);
   renderStaleBanner(snapshot);
@@ -1336,6 +1608,9 @@ function findNavTarget(snapshot) {
       fixAgeMs: Number.isFinite(age) ? Date.now() - age : null,
     };
   }
+  if (state.navTarget.startsWith('filetrack:')) {
+    return getFileTrackNavTarget();
+  }
   return (snapshot.peers || []).find((peer) => peer.id === state.navTarget) || null;
 }
 
@@ -1354,6 +1629,10 @@ function navOptionLabel(id, peers, origin) {
   if (id.startsWith('mob:')) {
     const waypoint = state.mobWaypoint?.id === id ? state.mobWaypoint : null;
     return waypoint ? `MOB · ${formatCoords(waypoint)}` : 'MOB · sin datos';
+  }
+  if (id.startsWith('filetrack:')) {
+    const t = state.activeTrack?.id === id.slice(10) ? state.activeTrack : null;
+    return t ? `Track · ${t.name}` : 'Track · sin datos';
   }
   const peer = peers.find((item) => item.id === id);
   return peer ? peerOptionLabel(peer, origin) : `LM-${id} · sin datos`;
@@ -1432,6 +1711,10 @@ function renderNavigation(snapshot) {
       ids.push(entry.key);
     }
   }
+  if (state.activeTrack?.id) {
+    const ftId = `filetrack:${state.activeTrack.id}`;
+    if (!ids.includes(ftId)) ids.push(ftId);
+  }
   if (state.navTarget && !ids.includes(state.navTarget)) {
     ids.unshift(state.navTarget);
   }
@@ -1501,12 +1784,14 @@ function renderNavigation(snapshot) {
       ? `TRACK ${target.from}`
       : target.isWaypoint
         ? 'MOB'
-        : `LM-${target.id}`;
+        : target.isFileTrack
+          ? `Track ${target.from}`
+          : `LM-${target.id}`;
   $('navHint').textContent = !targetPosition
     ? `${label} · sin fix`
     : target.isSos
       ? `${label} · ${formatCoords(targetPosition)}${target.confirmed ? ' · confirmado' : ''}`
-      : target.isTrack || target.isWaypoint
+      : target.isTrack || target.isWaypoint || target.isFileTrack
         ? `${label} · ${formatCoords(targetPosition)}`
         : `${label} · ${sourceName(target.gpsSource)}`;
   if (!targetPosition) {
@@ -1515,6 +1800,20 @@ function renderNavigation(snapshot) {
     setBadge($('navBadge'), 'SIN GPS', 'warn');
   } else {
     setBadge($('navBadge'), 'LISTO', 'ok');
+  }
+  const extraItems = [];
+  if (target.isSos) extraItems.push(infoItem('Confirmación', target.confirmed ? 'Recibida' : 'Pendiente'));
+  if (target.isWaypoint) extraItems.push(infoItem('Punto', 'Fijado manualmente'));
+  if (target.isFileTrack) {
+    const p = target.trackProgress;
+    if (p) {
+      extraItems.push(infoItem('Progreso', `${p.index + 1}/${p.totalPoints} · ${formatMeters(p.doneDistance)} / ${formatMeters(p.totalDistance)}`));
+      extraItems.push(infoItem('Restante', formatMeters(p.remainingDistance)));
+    }
+    if (Number.isFinite(target.trackOffRoute)) {
+      extraItems.push(infoItem('Desvío', formatMeters(target.trackOffRoute)));
+    }
+    if (target.trackCompleted) extraItems.push(infoItem('Estado', 'Track completado'));
   }
   info.append(
     navRoute(`Tu celular → ${label}`, state.lastFix, targetPosition, state.heading, true),
@@ -1528,10 +1827,7 @@ function renderNavigation(snapshot) {
     infoItem('Tu celular', formatCoords(state.lastFix)),
     infoItem('Objetivo', formatCoords(targetPosition)),
     infoItem('Edad fix objetivo', formatFixAge(target.fixAgeMs)),
-    ...(target.isSos
-      ? [infoItem('Confirmación', target.confirmed ? 'Recibida' : 'Pendiente')]
-      : []),
-    ...(target.isWaypoint ? [infoItem('Punto', 'Fijado manualmente')] : []),
+    ...extraItems,
   );
   if (!state.lastFix) {
     empty.hidden = false;
@@ -1598,6 +1894,7 @@ function renderMap(snapshot) {
       label: `TRACK ${track.from} · ${formatCoords(track)}`,
     });
   };
+
   const addWaypointPoint = (waypoint) => {
     if (!waypoint?.isWaypoint || !Number.isFinite(waypoint.lat) || !Number.isFinite(waypoint.lon)) {
       return;
@@ -1666,6 +1963,7 @@ function renderMap(snapshot) {
   const map = ensureMap();
   if (!map) {
     clearObjects();
+    clearTrackLayers();
     mapNode.hidden = true;
     empty.hidden = false;
     empty.textContent = 'No se pudo cargar el mapa. Revisá la conexión y recargá.';
@@ -1675,9 +1973,14 @@ function renderMap(snapshot) {
 
   mapNode.hidden = false;
   empty.hidden = true;
+  renderTrackLayers(map);
   if (points.length === 0) {
     clearObjects();
-    refreshNoFixHint();
+    if (state.activeTrack) {
+      hint.textContent = `Track ${state.activeTrack.name} · GPS ${state.geoActive ? 'esperando posición' : 'inactivo'}`;
+    } else {
+      refreshNoFixHint();
+    }
     map.invalidateSize();
     centerMap(false);
     return;
@@ -1694,7 +1997,9 @@ function renderMap(snapshot) {
           ? `objetivo TRACK ${target.from}`
           : target.isWaypoint
             ? 'objetivo MOB fijado'
-            : `objetivo LM-${target.id}`,
+            : target.isFileTrack
+              ? `objetivo track ${target.from}`
+              : `objetivo LM-${target.id}`,
     );
   }
   if (state.showAllNodes) {
@@ -1940,7 +2245,20 @@ function centerMap(force = false) {
     return;
   }
   const points = state.mapPoints;
+  const trackLatLngs = (state.activeTrack?.points || []).map((point) => [point.lat, point.lon]);
   if (points.length === 0) {
+    if (trackLatLngs.length > 0) {
+      if (!force && state.mapHasCentered) {
+        return;
+      }
+      if (trackLatLngs.length === 1) {
+        map.setView(trackLatLngs[0], 15);
+      } else {
+        map.fitBounds(L.latLngBounds(trackLatLngs), { padding: [30, 30], maxZoom: 16 });
+      }
+      state.mapHasCentered = true;
+      return;
+    }
     if (!force && state.mapDefaultCentered) {
       return;
     }
@@ -1952,13 +2270,15 @@ function centerMap(force = false) {
   if (!force && state.mapHasCentered) {
     return;
   }
-  if (points.length === 1) {
-    map.setView([points[0].lat, points[0].lon], 15);
+  const fitPoints = points.map((point) => [point.lat, point.lon]);
+  if (state.activeTrack?.id) {
+    fitPoints.push(...trackLatLngs);
+  }
+  if (fitPoints.length === 1) {
+    map.setView(fitPoints[0], 15);
     return;
   }
-  const bounds = L.latLngBounds(
-    points.map((point) => [point.lat, point.lon]),
-  );
+  const bounds = L.latLngBounds(fitPoints);
   map.fitBounds(bounds, { padding: [30, 30], maxZoom: 16 });
 }
 
@@ -2926,6 +3246,7 @@ function onPosition(position) {
     state.heading = normalizeHeading(coords.heading);
     state.headingSource = 'gps';
   }
+  advanceTrackProgress();
 
   if (
     ble.connected &&
@@ -2960,6 +3281,7 @@ function onPosition(position) {
   }
   const snapshot = ble.snapshot();
   renderGps();
+  renderTrackPanel();
   renderPeers(snapshot);
   renderNavigation(snapshot);
   renderMap(snapshot);
@@ -3406,8 +3728,16 @@ function focusNavTarget(id) {
 function applyNavTarget(value) {
   state.navTarget = value;
   state.navSignature = '';
+  if (value.startsWith('filetrack:')) {
+    state.trackFollowEnabled = true;
+    savePreference(TRACK_FOLLOW_KEY, true);
+  } else if (state.trackFollowEnabled) {
+    state.trackFollowEnabled = false;
+    savePreference(TRACK_FOLLOW_KEY, false);
+  }
   savePreference('lm_nav_target_v1', value);
   const snapshot = ble.snapshot();
+  renderTrackPanel();
   renderNavigation(snapshot);
   renderMap(snapshot);
   renderTabs();
@@ -3418,7 +3748,8 @@ function isTrackingTarget(value) {
     value &&
       (value.startsWith('sos:') ||
         value.startsWith('track:') ||
-        value.startsWith('mob:')),
+        value.startsWith('mob:') ||
+        value.startsWith('filetrack:')),
   );
 }
 
@@ -3444,23 +3775,29 @@ function openTrackStopModal(target) {
   state.pendingClearNavTarget = target;
   const isMob = target.startsWith('mob:');
   const isSos = target.startsWith('sos:');
+  const isFileTrack = target.startsWith('filetrack:');
   let from = 'el peer';
   if (isSos) {
-    from =
-      getSosEntries().find((item) => item.key === target)?.from || from;
+    from = getSosEntries().find((item) => item.key === target)?.from || from;
   } else if (target.startsWith('track:')) {
     from = findTrackTargetEntry(target)?.peerId || from;
+  } else if (isFileTrack) {
+    from = state.activeTrack?.name || 'el track';
   }
   $('trackStopTitle').textContent = isMob
     ? 'Dejar de trackear MOB'
     : isSos
       ? 'Dejar de trackear SOS'
-      : 'Dejar de trackear';
+      : isFileTrack
+        ? 'Dejar de seguir track'
+        : 'Dejar de trackear';
   $('trackStopText').textContent = isMob
     ? '¿Desea dejar de trackear el MOB?'
     : isSos
       ? `Dejará de trackear el SOS de ${from}. El SOS seguirá en el listado y el historial.`
-      : `Dejará de trackear el seguimiento de ${from}.`;
+      : isFileTrack
+        ? `Dejará de seguir el track "${from}". El track seguirá cargado.`
+        : `Dejará de trackear el seguimiento de ${from}.`;
   openDialog('trackStopModal');
 }
 
@@ -3468,13 +3805,19 @@ function confirmStopTracking() {
   const target = state.pendingClearNavTarget;
   state.pendingClearNavTarget = null;
   closeDialog('trackStopModal');
+  if (target?.startsWith('filetrack:')) {
+    state.trackFollowEnabled = false;
+    savePreference(TRACK_FOLLOW_KEY, false);
+  }
   applyNavTarget('');
   toast(
     target?.startsWith('mob:')
       ? 'MOB sin seguimiento'
       : target?.startsWith('sos:')
         ? 'SOS sin seguimiento'
-        : 'Seguimiento detenido',
+        : target?.startsWith('filetrack:')
+          ? 'Track sin seguimiento'
+          : 'Seguimiento detenido',
   );
 }
 
@@ -3580,7 +3923,7 @@ function registerServiceWorker() {
     return;
   }
   navigator.serviceWorker
-    .register('./service-worker.js?v=29', { updateViaCache: 'none' })
+    .register('./service-worker.js?v=30', { updateViaCache: 'none' })
     .catch(() => {});
 }
 

@@ -536,6 +536,43 @@ body.map-controls-hidden .map-expand-btn {
   flex-wrap: wrap;
 }
 
+#trackCard {
+  margin-bottom: 12px;
+}
+
+.track-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.track-info-active {
+  color: var(--text);
+}
+
+.btn-track-active {
+  border-color: rgba(61, 220, 151, 0.6);
+  background: rgba(61, 220, 151, 0.16);
+  color: var(--accent);
+}
+
+body.map-fullscreen #trackCard {
+  display: none;
+}
+
+.track-line {
+  filter: drop-shadow(0 0 3px rgba(90, 169, 255, 0.55));
+}
+
+.track-progress-line {
+  filter: drop-shadow(0 0 4px rgba(61, 220, 151, 0.6));
+}
+
+.track-next-marker {
+  filter: drop-shadow(0 0 5px rgba(61, 220, 151, 0.8));
+}
+
 .offline-panel {
   position: fixed;
   inset: calc(8px + env(safe-area-inset-top)) 8px calc(68px + env(safe-area-inset-bottom)) 8px;
