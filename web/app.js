@@ -3923,7 +3923,7 @@ function registerServiceWorker() {
     return;
   }
   navigator.serviceWorker
-    .register('./service-worker.js?v=30', { updateViaCache: 'none' })
+    .register('./service-worker.js?v=31', { updateViaCache: 'none' })
     .catch(() => {});
 }
 

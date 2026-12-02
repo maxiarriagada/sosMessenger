@@ -12,7 +12,7 @@
     <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="./icons/icon-180.png">
     <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
-    <link rel="stylesheet" href="./styles.css?v=30">
+    <link rel="stylesheet" href="./styles.css?v=31">
     <title>LoRa Messenger</title>
   </head>
   <body>
@@ -190,20 +190,6 @@
         </section>
 
         <section id="mapView" class="view" hidden>
-          <article class="card" id="trackCard">
-            <div class="card-head">
-              <div>
-                <h2>Track GPX / KML</h2>
-                <p class="muted" id="trackInfo">Cargá un archivo GPX o KML para navegar el recorrido.</p>
-              </div>
-            </div>
-            <div class="track-actions">
-              <input id="trackFileInput" type="file" accept=".gpx,.kml,application/gpx+xml,application/vnd.google-earth.kml+xml" hidden>
-              <button id="loadTrackBtn" class="btn btn-small" type="button">Cargar track</button>
-              <button id="trackFollowBtn" class="btn btn-small" type="button" disabled>Seguir track</button>
-              <button id="trackClearBtn" class="btn btn-small btn-danger" type="button" disabled>Quitar</button>
-            </div>
-          </article>
           <article class="card" id="mapCard">
             <div class="card-head">
               <div>
@@ -226,6 +212,20 @@
         </section>
 
         <section id="navView" class="view" hidden>
+          <article class="card" id="trackCard">
+            <div class="card-head">
+              <div>
+                <h2>Track GPX / KML</h2>
+                <p class="muted" id="trackInfo">Cargá un archivo GPX o KML para navegar el recorrido.</p>
+              </div>
+            </div>
+            <div class="track-actions">
+              <input id="trackFileInput" type="file" accept=".gpx,.kml,application/gpx+xml,application/vnd.google-earth.kml+xml" hidden>
+              <button id="loadTrackBtn" class="btn btn-small" type="button">Cargar track</button>
+              <button id="trackFollowBtn" class="btn btn-small" type="button" disabled>Seguir track</button>
+              <button id="trackClearBtn" class="btn btn-small btn-danger" type="button" disabled>Quitar</button>
+            </div>
+          </article>
           <article class="card" id="navCard">
             <div class="card-head">
               <div>
@@ -446,7 +446,7 @@
       </div>
     </dialog>
     <script src="./vendor/leaflet/leaflet.js"></script>
-    <script src="./vendor/protomaps-leaflet/protomaps-leaflet.js?v=30"></script>
-    <script type="module" src="./app.js?v=30"></script>
+    <script src="./vendor/protomaps-leaflet/protomaps-leaflet.js?v=31"></script>
+    <script type="module" src="./app.js?v=31"></script>
   </body>
 </html>

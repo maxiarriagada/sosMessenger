@@ -557,10 +557,6 @@ body.map-controls-hidden .map-expand-btn {
   color: var(--accent);
 }
 
-body.map-fullscreen #trackCard {
-  display: none;
-}
-
 .track-line {
   filter: drop-shadow(0 0 3px rgba(90, 169, 255, 0.55));
 }
