@@ -12,7 +12,7 @@
     <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="./icons/icon-180.png">
     <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
-    <link rel="stylesheet" href="./styles.css?v=32">
+    <link rel="stylesheet" href="./styles.css?v=33">
     <title>LoRa Messenger</title>
   </head>
   <body>
@@ -179,6 +179,24 @@
             <div id="peersList" class="stack"></div>
           </article>
 
+          <article class="card" id="groupsCard">
+            <div class="card-head">
+              <div>
+                <h2>Grupos de nodos</h2>
+                <p class="muted small" id="groupsSummary">Sin grupos. Creá uno para agrupar nodos.</p>
+              </div>
+              <span id="groupsBadge" class="badge badge-muted">0</span>
+            </div>
+            <div class="group-create">
+              <label class="field">
+                <span>Nuevo grupo</span>
+                <input id="groupNameInput" type="text" maxlength="40" autocomplete="off" placeholder="Ej. Patrulla Norte">
+              </label>
+              <button id="groupCreateBtn" class="btn btn-primary" type="button">Crear</button>
+            </div>
+            <div id="groupsList" class="stack"></div>
+          </article>
+
           <article class="card">
             <div class="card-head">
               <div>
@@ -197,9 +215,9 @@
                 <p class="muted" id="mapHint">Activá el GPS del teléfono o conectá un nodo con fix.</p>
               </div>
               <div class="header-actions map-actions">
-                <label class="map-toggle" title="Muestra todos los peers con fix">
-                  <input id="showAllNodes" type="checkbox">
-                  <span>Ver todos</span>
+                <label class="map-toggle view-toggle" title="Filtrar los nodos visibles en Mapa y Rumbo">
+                  <span>Vista</span>
+                  <select id="mapViewSelect"></select>
                 </label>
                 <button id="mapCenterBtn" class="icon-btn" type="button">Centrar</button>
               </div>
@@ -234,6 +252,10 @@
               </div>
               <span id="navBadge" class="badge badge-muted">SIN DATOS</span>
             </div>
+            <label class="field">
+              <span>Vista</span>
+              <select id="rumboViewSelect"></select>
+            </label>
             <label class="field">
               <span>Objetivo</span>
               <select id="navTargetSelect"></select>
@@ -453,7 +475,7 @@
       </div>
     </dialog>
     <script src="./vendor/leaflet/leaflet.js"></script>
-    <script src="./vendor/protomaps-leaflet/protomaps-leaflet.js?v=32"></script>
-    <script type="module" src="./app.js?v=32"></script>
+    <script src="./vendor/protomaps-leaflet/protomaps-leaflet.js?v=33"></script>
+    <script type="module" src="./app.js?v=33"></script>
   </body>
 </html>

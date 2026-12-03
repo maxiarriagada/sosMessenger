@@ -23,6 +23,24 @@ import {
 } from './lm_track.js';
 import { putTrack, getTrack, deleteTrack } from './lm_track_store.js';
 import {
+  LEGACY_SHOW_ALL_KEY,
+  NODE_GROUPS_KEY,
+  NODE_VIEW_KEY,
+  createGroup,
+  filterPeersByView,
+  findGroup,
+  formatGroupView,
+  migrateLegacyView,
+  normalizeGroups,
+  normalizeNodeId,
+  normalizeView,
+  parseView,
+  removeGroup,
+  updateGroup,
+  viewLabel,
+  viewOptions,
+} from './lm_groups.js';
+import {
   LM_TEXT_FLAG_BROADCAST,
   encodeGpsPacket,
   encodeTextPacket,
@@ -533,6 +551,20 @@ const TRACK_FOLLOW_KEY = 'lm_track_follow_v1';
 const TRACK_RADIUS_KEY = 'lm_track_radius_v1';
 const DEFAULT_MAP_CENTER = [-34.6037, -58.3816];
 const DEFAULT_MAP_ZOOM = 11;
+
+function loadNodeGroups() {
+  return normalizeGroups(loadPreference(NODE_GROUPS_KEY, []));
+}
+
+function loadNodeView(groups) {
+  const saved = loadPreference(NODE_VIEW_KEY, null);
+  if (saved !== null) {
+    return normalizeView(saved, groups);
+  }
+  return migrateLegacyView(loadPreference(LEGACY_SHOW_ALL_KEY, false), groups);
+}
+
+const initialNodeGroups = loadNodeGroups();
 const ble = new LmBle();
 const chat = new LmChatStore();
 const isIos =
@@ -593,7 +625,12 @@ const state = {
   pendingOfflineFit: false,
   navTarget: loadPreference('lm_nav_target_v1', null),
   pendingClearNavTarget: null,
-  showAllNodes: loadPreference('lm_show_all_nodes_v1', false),
+  nodeGroups: initialNodeGroups,
+  nodeView: loadNodeView(initialNodeGroups),
+  nodeViewSignature: '',
+  groupEditingId: null,
+  groupDraftName: '',
+  groupDraftNodeIds: new Set(),
   activeTrack: null,
   activeTrackId: loadPreference(ACTIVE_TRACK_KEY, null),
   trackFollowEnabled: loadPreference(TRACK_FOLLOW_KEY, false),
@@ -628,6 +665,7 @@ const state = {
 function init() {
   chat.addEventListener('change', onChatChange);
   chat.load();
+  savePreference(NODE_VIEW_KEY, state.nodeView);
   restoreOwnSosSession();
   restoreActiveTrack().then(() => {
     if (state.activeTrack) render();
@@ -706,12 +744,15 @@ function bindEvents() {
   $('trackStopConfirm')?.addEventListener('click', confirmStopTracking);
   $('trackStopCancel')?.addEventListener('click', cancelStopTracking);
   $('trackStopModal')?.addEventListener('close', onTrackStopModalClose);
-  $('showAllNodes').addEventListener('change', (event) => {
-    state.showAllNodes = event.target.checked;
-    savePreference('lm_show_all_nodes_v1', state.showAllNodes);
-    renderMap(ble.snapshot());
-    centerMap(true);
+  $('groupCreateBtn').addEventListener('click', createGroupFromInput);
+  $('groupNameInput').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      createGroupFromInput();
+    }
   });
+  $('mapViewSelect').addEventListener('change', onNodeViewChange);
+  $('rumboViewSelect').addEventListener('change', onNodeViewChange);
   $('broadcastToggle').addEventListener('change', (event) => {
     state.broadcast = event.target.checked;
     renderChatMeta();
@@ -969,6 +1010,7 @@ async function disconnectNode() {
 
 function render() {
   const snapshot = ble.snapshot();
+  ensureNodeView();
   renderHeader(snapshot);
   renderSupport(snapshot);
   renderConnection(snapshot);
@@ -976,6 +1018,8 @@ function render() {
   renderGps();
   renderTrackPanel();
   renderPeers(snapshot);
+  renderGroups(snapshot);
+  renderNodeViewControls();
   renderNavigation(snapshot);
   renderStaleBanner(snapshot);
   renderMap(snapshot);
@@ -1480,19 +1524,28 @@ function renderNearby(snapshot) {
   }
   const badge = $('nearbyBadge');
   const origin = getRouteOrigin(snapshot);
-  const peers = (snapshot.peers || []).filter(
+  const peersWithFix = (snapshot.peers || []).filter(
     (peer) =>
       peer?.id &&
       peer.hasFix &&
       Number.isFinite(peer.lat) &&
       Number.isFinite(peer.lon),
   );
+  const peers = filterPeersByView(
+    peersWithFix,
+    state.nodeView,
+    state.nodeGroups,
+    state.navTarget,
+  );
   setBadge(badge, String(peers.length), origin ? 'info' : 'muted');
   clear(list);
   if (peers.length === 0) {
     const empty = document.createElement('p');
     empty.className = 'nearby-empty';
-    empty.textContent = 'No hay nodos con fix.';
+    empty.textContent =
+      peersWithFix.length === 0
+        ? 'No hay nodos con fix.'
+        : `La vista ${viewLabel(state.nodeView, state.nodeGroups)} no tiene nodos con fix en alcance.`;
     list.append(empty);
     return;
   }
@@ -1604,6 +1657,346 @@ function renderPeers(snapshot) {
       : 'sin fix';
     item.append(copy, coords);
     list.append(item);
+  }
+}
+
+function persistNodeGroups() {
+  savePreference(NODE_GROUPS_KEY, state.nodeGroups);
+}
+
+function ensureNodeView() {
+  const next = normalizeView(state.nodeView, state.nodeGroups);
+  if (next !== state.nodeView) {
+    state.nodeView = next;
+    savePreference(NODE_VIEW_KEY, next);
+  }
+  return state.nodeView;
+}
+
+function setNodeView(value) {
+  state.nodeView = normalizeView(value, state.nodeGroups);
+  savePreference(NODE_VIEW_KEY, state.nodeView);
+  state.nodeViewSignature = '';
+  const snapshot = ble.snapshot();
+  renderGroups(snapshot, { force: true });
+  renderNodeViewControls();
+  renderNavigation(snapshot);
+  renderMap(snapshot);
+  centerMap(true);
+}
+
+function onNodeViewChange(event) {
+  setNodeView(event.target.value);
+}
+
+function renderNodeViewControls() {
+  const options = viewOptions(state.nodeGroups);
+  const signature = `${state.nodeView}|${options
+    .map((option) => `${option.value}:${option.label}`)
+    .join('|')}`;
+  const changed = signature !== state.nodeViewSignature;
+  for (const id of ['mapViewSelect', 'rumboViewSelect']) {
+    const select = $(id);
+    if (!select) {
+      continue;
+    }
+    if (changed) {
+      clear(select);
+      for (const option of options) {
+        const node = document.createElement('option');
+        node.value = option.value;
+        node.textContent = option.label;
+        select.append(node);
+      }
+    }
+    select.value = state.nodeView;
+  }
+  state.nodeViewSignature = signature;
+}
+
+function renderGroups(snapshot, options = {}) {
+  const list = $('groupsList');
+  if (!list) {
+    return;
+  }
+  const existingEditor = list.querySelector('[data-group-editor]');
+  if (
+    state.groupEditingId &&
+    !options.force &&
+    existingEditor?.dataset.groupEditor === state.groupEditingId
+  ) {
+    return;
+  }
+  const peers = (snapshot?.peers || []).filter((peer) => peer?.id);
+  setBadge(
+    $('groupsBadge'),
+    String(state.nodeGroups.length),
+    state.nodeGroups.length > 0 ? 'info' : 'muted',
+  );
+  $('groupsSummary').textContent =
+    state.nodeGroups.length > 0
+      ? `${state.nodeGroups.length} grupo${state.nodeGroups.length === 1 ? '' : 's'} · vista ${viewLabel(state.nodeView, state.nodeGroups)}`
+      : 'Sin grupos. Creá uno para agrupar nodos.';
+  clear(list);
+  if (state.nodeGroups.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'muted small';
+    empty.textContent = 'Todavía no hay grupos.';
+    list.append(empty);
+    return;
+  }
+  for (const group of state.nodeGroups) {
+    const item = document.createElement('div');
+    item.className = `group-item${state.nodeView === formatGroupView(group.id) ? ' group-item-active' : ''}`;
+    if (state.groupEditingId === group.id) {
+      renderGroupEditor(item, group, peers);
+    } else {
+      renderGroupRow(item, group);
+    }
+    list.append(item);
+  }
+}
+
+function renderGroupRow(item, group) {
+  const head = document.createElement('div');
+  head.className = 'group-head';
+  const copy = document.createElement('div');
+  copy.className = 'group-copy';
+  const title = document.createElement('div');
+  title.className = 'group-title';
+  title.textContent = group.name;
+  const meta = document.createElement('p');
+  meta.className = 'group-meta';
+  meta.textContent =
+    group.nodeIds.length > 0
+      ? `${group.nodeIds.length} nodo${group.nodeIds.length === 1 ? '' : 's'} · ${group.nodeIds.map((id) => `LM-${id}`).join(' · ')}`
+      : 'Sin nodos';
+  copy.append(title, meta);
+  head.append(copy);
+  if (state.nodeView === formatGroupView(group.id)) {
+    const badge = document.createElement('span');
+    badge.className = 'badge badge-info';
+    badge.textContent = 'EN VISTA';
+    head.append(badge);
+  }
+  const actions = document.createElement('div');
+  actions.className = 'group-actions';
+  const viewBtn = document.createElement('button');
+  viewBtn.type = 'button';
+  viewBtn.className = 'btn btn-small';
+  viewBtn.textContent = 'Ver';
+  viewBtn.disabled = group.nodeIds.length === 0;
+  viewBtn.addEventListener('click', () => setNodeView(formatGroupView(group.id)));
+  const editBtn = document.createElement('button');
+  editBtn.type = 'button';
+  editBtn.className = 'btn btn-small';
+  editBtn.textContent = 'Editar';
+  editBtn.addEventListener('click', () => startGroupEdit(group.id));
+  actions.append(viewBtn, editBtn);
+  item.append(head, actions);
+}
+
+function renderGroupEditor(item, group, peers) {
+  item.dataset.groupEditor = group.id;
+  const nameLabel = document.createElement('label');
+  nameLabel.className = 'field group-name-field';
+  const nameText = document.createElement('span');
+  nameText.textContent = 'Nombre';
+  const nameInput = document.createElement('input');
+  nameInput.type = 'text';
+  nameInput.maxLength = 40;
+  nameInput.autocomplete = 'off';
+  nameInput.value = state.groupDraftName;
+  nameInput.addEventListener('input', () => {
+    state.groupDraftName = nameInput.value;
+  });
+  nameLabel.append(nameText, nameInput);
+
+  const members = new Set(group.nodeIds);
+  const inRange = new Set();
+  for (const peer of peers) {
+    const id = normalizeNodeId(peer.id);
+    if (id) {
+      members.add(id);
+      inRange.add(id);
+    }
+  }
+  for (const id of state.groupDraftNodeIds) {
+    members.add(id);
+  }
+  const ids = [...members].filter(Boolean).sort((a, b) => a.localeCompare(b));
+
+  const memberBox = document.createElement('div');
+  memberBox.className = 'group-members-box';
+  const memberHead = document.createElement('div');
+  memberHead.className = 'group-members-head';
+  const memberLabel = document.createElement('span');
+  memberLabel.textContent = 'Nodos del grupo';
+  const memberCount = document.createElement('span');
+  memberCount.className = 'badge badge-muted';
+  memberCount.textContent = String(state.groupDraftNodeIds.size);
+  memberHead.append(memberLabel, memberCount);
+  memberBox.append(memberHead);
+
+  if (ids.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'muted small';
+    empty.textContent = 'Sin nodos disponibles. Podés agregar uno por ID.';
+    memberBox.append(empty);
+  } else {
+    for (const id of ids) {
+      const option = document.createElement('label');
+      option.className = 'group-member';
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.value = id;
+      checkbox.checked = state.groupDraftNodeIds.has(id);
+      checkbox.addEventListener('change', () => {
+        if (checkbox.checked) {
+          state.groupDraftNodeIds.add(id);
+        } else {
+          state.groupDraftNodeIds.delete(id);
+        }
+        memberCount.textContent = String(state.groupDraftNodeIds.size);
+      });
+      const copy = document.createElement('span');
+      copy.className = 'group-member-copy';
+      const title = document.createElement('strong');
+      title.textContent = `LM-${id}`;
+      const subtitle = document.createElement('small');
+      subtitle.textContent = inRange.has(id) ? 'en alcance' : 'guardado';
+      copy.append(title, subtitle);
+      option.append(checkbox, copy);
+      memberBox.append(option);
+    }
+  }
+
+  const manual = document.createElement('div');
+  manual.className = 'group-manual';
+  const idInput = document.createElement('input');
+  idInput.type = 'text';
+  idInput.maxLength = 16;
+  idInput.autocomplete = 'off';
+  idInput.placeholder = 'ID de nodo, ej. A608';
+  const addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.className = 'btn btn-small';
+  addBtn.textContent = 'Agregar';
+  const addManual = () => {
+    const id = normalizeNodeId(idInput.value);
+    if (!id) {
+      toast('Ingresá un ID de nodo válido.');
+      return;
+    }
+    state.groupDraftName = nameInput.value;
+    state.groupDraftNodeIds.add(id);
+    idInput.value = '';
+    renderGroups(ble.snapshot(), { force: true });
+  };
+  addBtn.addEventListener('click', addManual);
+  idInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      addManual();
+    }
+  });
+  manual.append(idInput, addBtn);
+
+  const actions = document.createElement('div');
+  actions.className = 'group-actions';
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.className = 'btn btn-small btn-primary';
+  saveBtn.textContent = 'Guardar';
+  saveBtn.addEventListener('click', () => saveGroupEdit(group.id));
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'btn btn-small';
+  cancelBtn.textContent = 'Cancelar';
+  cancelBtn.addEventListener('click', cancelGroupEdit);
+  const deleteBtn = document.createElement('button');
+  deleteBtn.type = 'button';
+  deleteBtn.className = 'btn btn-small btn-danger';
+  deleteBtn.textContent = 'Eliminar';
+  deleteBtn.addEventListener('click', () => deleteGroupById(group.id));
+  actions.append(saveBtn, cancelBtn, deleteBtn);
+
+  item.append(nameLabel, memberBox, manual, actions);
+}
+
+function startGroupEdit(id) {
+  const group = findGroup(state.nodeGroups, id);
+  if (!group) {
+    return;
+  }
+  state.groupEditingId = group.id;
+  state.groupDraftName = group.name;
+  state.groupDraftNodeIds = new Set(group.nodeIds);
+  renderGroups(ble.snapshot(), { force: true });
+}
+
+function cancelGroupEdit() {
+  state.groupEditingId = null;
+  state.groupDraftName = '';
+  state.groupDraftNodeIds = new Set();
+  render();
+}
+
+function saveGroupEdit(id) {
+  try {
+    state.nodeGroups = updateGroup(state.nodeGroups, id, {
+      name: state.groupDraftName,
+      nodeIds: [...state.groupDraftNodeIds],
+    });
+    persistNodeGroups();
+    state.groupEditingId = null;
+    state.groupDraftName = '';
+    state.groupDraftNodeIds = new Set();
+    ensureNodeView();
+    toast('Grupo guardado.');
+    render();
+  } catch (error) {
+    toast(error?.message || 'No se pudo guardar el grupo.');
+  }
+}
+
+function deleteGroupById(id) {
+  const group = findGroup(state.nodeGroups, id);
+  if (!group) {
+    return;
+  }
+  if (!window.confirm(`¿Eliminar el grupo ${group.name}?`)) {
+    return;
+  }
+  state.nodeGroups = removeGroup(state.nodeGroups, id);
+  persistNodeGroups();
+  if (state.groupEditingId === id) {
+    state.groupEditingId = null;
+    state.groupDraftName = '';
+    state.groupDraftNodeIds = new Set();
+  }
+  ensureNodeView();
+  toast('Grupo eliminado.');
+  render();
+}
+
+function createGroupFromInput() {
+  const input = $('groupNameInput');
+  try {
+    const before = new Set(state.nodeGroups.map((group) => group.id));
+    state.nodeGroups = createGroup(state.nodeGroups, input.value, []);
+    persistNodeGroups();
+    const created = state.nodeGroups.find((group) => !before.has(group.id));
+    input.value = '';
+    if (created) {
+      state.groupEditingId = created.id;
+      state.groupDraftName = created.name;
+      state.groupDraftNodeIds = new Set(created.nodeIds);
+    }
+    toast('Grupo creado. Agregá nodos.');
+    render();
+  } catch (error) {
+    toast(error?.message || 'No se pudo crear el grupo.');
   }
 }
 
@@ -1811,8 +2204,15 @@ function renderNavigation(snapshot) {
     }
   }
   if (state.navTarget === null && peers.length > 0) {
-    state.navTarget = peers[0].id;
-    savePreference('lm_nav_target_v1', state.navTarget);
+    const activeView = parseView(state.nodeView);
+    const candidates =
+      activeView.kind === 'target'
+        ? peers
+        : filterPeersByView(peers, state.nodeView, state.nodeGroups, null);
+    if (candidates.length > 0) {
+      state.navTarget = candidates[0].id;
+      savePreference('lm_nav_target_v1', state.navTarget);
+    }
   }
   renderNearby(snapshot);
   for (const option of Array.from(select.options)) {
@@ -1828,7 +2228,6 @@ function renderNavigation(snapshot) {
   }
   select.value = state.navTarget ?? '';
   select.disabled = ids.length === 0;
-  $('showAllNodes').checked = state.showAllNodes;
 
   const target = findNavTarget(snapshot);
   const node = snapshot.status;
@@ -1928,17 +2327,19 @@ function clearPeerLines() {
 }
 
 function renderPeerLines(map, snapshot) {
-  if (!state.showAllNodes) {
-    clearPeerLines();
-    return;
-  }
   const origin = getRouteOrigin(snapshot);
-  if (!origin) {
+  const peers = filterPeersByView(
+    snapshot.peers || [],
+    state.nodeView,
+    state.nodeGroups,
+    state.navTarget,
+  );
+  if (!origin || peers.length === 0) {
     clearPeerLines();
     return;
   }
   const seen = new Set();
-  for (const peer of snapshot.peers || []) {
+  for (const peer of peers) {
     if (
       !peer?.id ||
       !peer.hasFix ||
@@ -2081,10 +2482,14 @@ function renderMap(snapshot) {
   } else {
     addPeerPoint(target);
   }
-  if (state.showAllNodes) {
-    for (const peer of snapshot.peers || []) {
-      addPeerPoint(peer);
-    }
+  const viewPeers = filterPeersByView(
+    snapshot.peers || [],
+    state.nodeView,
+    state.nodeGroups,
+    state.navTarget,
+  );
+  for (const peer of viewPeers) {
+    addPeerPoint(peer);
   }
 
   state.mapPoints = points;
@@ -2145,8 +2550,27 @@ function renderMap(snapshot) {
               : `objetivo LM-${target.id}`,
     );
   }
-  if (state.showAllNodes) {
+  const activeView = parseView(state.nodeView);
+  if (activeView.kind === 'all') {
     hintParts.push('todos los nodos con rumbos');
+  } else if (activeView.kind === 'group') {
+    const group = findGroup(state.nodeGroups, activeView.groupId);
+    hintParts.push(
+      `grupo ${group?.name || 'sin nombre'} · ${viewPeers.length} nodo${viewPeers.length === 1 ? '' : 's'}`,
+    );
+    if (
+      group &&
+      target?.id &&
+      !target.isSos &&
+      !target.isTrack &&
+      !target.isWaypoint &&
+      !target.isFileTrack &&
+      !group.nodeIds.includes(normalizeNodeId(target.id))
+    ) {
+      hintParts.push('objetivo fuera del grupo');
+    }
+  } else {
+    hintParts.push('vista objetivo');
   }
   hint.textContent = hintParts.join(' · ');
 
@@ -4066,7 +4490,7 @@ function registerServiceWorker() {
     return;
   }
   navigator.serviceWorker
-    .register('./service-worker.js?v=32', { updateViaCache: 'none' })
+    .register('./service-worker.js?v=33', { updateViaCache: 'none' })
     .catch(() => {});
 }
 
