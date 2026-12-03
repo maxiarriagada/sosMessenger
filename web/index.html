@@ -12,7 +12,7 @@
     <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="./icons/icon-180.png">
     <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
-    <link rel="stylesheet" href="./styles.css?v=31">
+    <link rel="stylesheet" href="./styles.css?v=32">
     <title>LoRa Messenger</title>
   </head>
   <body>
@@ -238,6 +238,13 @@
               <span>Objetivo</span>
               <select id="navTargetSelect"></select>
             </label>
+            <div class="nearby">
+              <div class="nearby-head">
+                <span>Nodos en alcance</span>
+                <span id="nearbyBadge" class="badge badge-muted">0</span>
+              </div>
+              <div id="nearbyList" class="nearby-list"></div>
+            </div>
             <div class="nav-body">
               <div class="compass" id="navCompass" aria-hidden="true">
                 <span class="compass-n">N</span>
@@ -446,7 +453,7 @@
       </div>
     </dialog>
     <script src="./vendor/leaflet/leaflet.js"></script>
-    <script src="./vendor/protomaps-leaflet/protomaps-leaflet.js?v=31"></script>
-    <script type="module" src="./app.js?v=31"></script>
+    <script src="./vendor/protomaps-leaflet/protomaps-leaflet.js?v=32"></script>
+    <script type="module" src="./app.js?v=32"></script>
   </body>
 </html>

@@ -611,6 +611,7 @@ const state = {
   wakeLockError: null,
   navSignature: '',
   navLine: null,
+  peerLines: new Map(),
   nodeIdentity: null,
   unread: 0,
   notifySupported: typeof Notification !== 'undefined',
@@ -1461,6 +1462,83 @@ function onVisibilityChange() {
   }
 }
 
+function getRouteOrigin(snapshot) {
+  if (state.lastFix && Number.isFinite(state.lastFix.lat) && Number.isFinite(state.lastFix.lon)) {
+    return state.lastFix;
+  }
+  const node = snapshot?.status;
+  if (node?.hasFix && Number.isFinite(node.lat) && Number.isFinite(node.lon)) {
+    return { lat: node.lat, lon: node.lon };
+  }
+  return null;
+}
+
+function renderNearby(snapshot) {
+  const list = $('nearbyList');
+  if (!list) {
+    return;
+  }
+  const badge = $('nearbyBadge');
+  const origin = getRouteOrigin(snapshot);
+  const peers = (snapshot.peers || []).filter(
+    (peer) =>
+      peer?.id &&
+      peer.hasFix &&
+      Number.isFinite(peer.lat) &&
+      Number.isFinite(peer.lon),
+  );
+  setBadge(badge, String(peers.length), origin ? 'info' : 'muted');
+  clear(list);
+  if (peers.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'nearby-empty';
+    empty.textContent = 'No hay nodos con fix.';
+    list.append(empty);
+    return;
+  }
+  if (!origin) {
+    const empty = document.createElement('p');
+    empty.className = 'nearby-empty';
+    empty.textContent = 'Activá el GPS o esperá el fix del nodo para calcular distancia y rumbo.';
+    list.append(empty);
+    return;
+  }
+  const rows = peers
+    .map((peer) => ({
+      peer,
+      route: routeInfo(origin, peer, state.heading),
+    }))
+    .sort((a, b) => a.route.distance - b.route.distance);
+  for (const { peer, route } of rows) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `nearby-item${state.navTarget === peer.id ? ' nearby-item-active' : ''}`;
+    const copy = document.createElement('span');
+    copy.className = 'nearby-copy';
+    const title = document.createElement('span');
+    title.className = 'nearby-title';
+    title.textContent = `LM-${peer.id}`;
+    const meta = document.createElement('span');
+    meta.className = 'nearby-meta';
+    const parts = [route.distanceText, route.headingText];
+    if (Number.isFinite(state.heading)) {
+      parts.push(formatRelative(route.relative));
+    }
+    if (Number.isFinite(peer.ageS)) {
+      parts.push(`hace ${peer.ageS} s`);
+    }
+    meta.textContent = parts.join(' · ');
+    const arrow = document.createElement('span');
+    arrow.className = 'nearby-arrow';
+    arrow.textContent = '→';
+    copy.append(title, meta);
+    button.append(copy, arrow);
+    button.title = `${title.textContent} · ${meta.textContent}`;
+    button.addEventListener('click', () => applyNavTarget(peer.id));
+    list.append(button);
+  }
+}
+
 function renderPeers(snapshot) {
   const peers = snapshot.peers || [];
   const info = freshness(snapshot);
@@ -1736,6 +1814,7 @@ function renderNavigation(snapshot) {
     state.navTarget = peers[0].id;
     savePreference('lm_nav_target_v1', state.navTarget);
   }
+  renderNearby(snapshot);
   for (const option of Array.from(select.options)) {
     option.textContent = option.value
       ? navOptionLabel(option.value, peers, state.lastFix)
@@ -1839,6 +1918,68 @@ function renderNavigation(snapshot) {
   const angle = Number.isFinite(state.heading) ? route.relative : route.bearing;
   $('navCompass').classList.toggle('compass-empty', !Number.isFinite(angle));
   $('navNeedle').style.transform = `translate(-50%, -100%) rotate(${Number.isFinite(angle) ? angle : 0}deg)`;
+}
+
+function clearPeerLines() {
+  for (const line of state.peerLines.values()) {
+    line.remove();
+  }
+  state.peerLines.clear();
+}
+
+function renderPeerLines(map, snapshot) {
+  if (!state.showAllNodes) {
+    clearPeerLines();
+    return;
+  }
+  const origin = getRouteOrigin(snapshot);
+  if (!origin) {
+    clearPeerLines();
+    return;
+  }
+  const seen = new Set();
+  for (const peer of snapshot.peers || []) {
+    if (
+      !peer?.id ||
+      !peer.hasFix ||
+      !Number.isFinite(peer.lat) ||
+      !Number.isFinite(peer.lon) ||
+      peer.id === snapshot.status?.nodeId ||
+      peer.id === state.navTarget
+    ) {
+      continue;
+    }
+    const key = `peer:${peer.id}`;
+    const route = routeInfo(origin, peer, state.heading);
+    const latlngs = [
+      [origin.lat, origin.lon],
+      [peer.lat, peer.lon],
+    ];
+    let line = state.peerLines.get(key);
+    if (!line) {
+      line = L.polyline(latlngs, {
+        className: 'peer-nav-line',
+        color: '#5aa9ff',
+        weight: 1.5,
+        opacity: 0.42,
+        dashArray: '3 7',
+      }).addTo(map);
+      state.peerLines.set(key, line);
+    } else {
+      line.setLatLngs(latlngs);
+      if (!map.hasLayer(line)) {
+        line.addTo(map);
+      }
+    }
+    line.bindTooltip(`${route.distanceText} · ${route.headingText}`, { sticky: true });
+    seen.add(key);
+  }
+  for (const [key, line] of state.peerLines) {
+    if (!seen.has(key)) {
+      line.remove();
+      state.peerLines.delete(key);
+    }
+  }
 }
 
 function renderMap(snapshot) {
@@ -1955,6 +2096,7 @@ function renderMap(snapshot) {
       marker.remove();
     }
     state.mapMarkers.clear();
+    clearPeerLines();
     if (state.navLine) {
       state.navLine.remove();
       state.navLine = null;
@@ -1974,6 +2116,7 @@ function renderMap(snapshot) {
   mapNode.hidden = false;
   empty.hidden = true;
   renderTrackLayers(map);
+  renderPeerLines(map, snapshot);
   if (points.length === 0) {
     clearObjects();
     if (state.activeTrack) {
@@ -2003,7 +2146,7 @@ function renderMap(snapshot) {
     );
   }
   if (state.showAllNodes) {
-    hintParts.push('todos los nodos');
+    hintParts.push('todos los nodos con rumbos');
   }
   hint.textContent = hintParts.join(' · ');
 
@@ -3923,7 +4066,7 @@ function registerServiceWorker() {
     return;
   }
   navigator.serviceWorker
-    .register('./service-worker.js?v=31', { updateViaCache: 'none' })
+    .register('./service-worker.js?v=32', { updateViaCache: 'none' })
     .catch(() => {});
 }
 
