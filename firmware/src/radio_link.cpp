@@ -23,6 +23,7 @@ struct HubRxPacket {
   int8_t rssi;
   union {
     RadioNodeMessage node;
+    RadioNameMessage name;
     RadioTextMessage text;
     RadioTextAck ack;
   } data;
@@ -41,6 +42,8 @@ QueueHandle_t g_rxQueue = nullptr;
 bool g_radioReady = false;
 uint32_t g_lastSnapshotAt = 0;
 uint32_t g_lastSnapshotLogAt = 0;
+uint32_t g_lastNameRelayAt = 0;
+uint8_t g_nameRelayIndex = 0;
 uint8_t g_lastSnapshotCount = 0xFF;
 SeenEntry g_seen[LM_TEXT_DEDUPE];
 
@@ -119,6 +122,18 @@ void onHubPacket(const esp_now_recv_info_t *info, const uint8_t *data, int len) 
       return;
     }
     packet.kind = LM_RADIO_TYPE_TEXT_ACK;
+  } else if (type == LM_RADIO_TYPE_NAME) {
+    if (len < (int)sizeof(RadioNameMessage)) {
+      return;
+    }
+    memcpy(&packet.data.name, data, sizeof(packet.data.name));
+    packet.data.name.entry.id[LM_NODE_ID_MAX] = '\0';
+    packet.data.name.entry.nodeName[LM_NODE_NAME_MAX] = '\0';
+    packet.data.name.entry.vesselName[LM_VESSEL_NAME_MAX] = '\0';
+    if (!radioNameMessageValid(packet.data.name)) {
+      return;
+    }
+    packet.kind = LM_RADIO_TYPE_NAME;
   } else if (type == LM_RADIO_TYPE_NODE_STATUS) {
     if (len < (int)sizeof(RadioNodeMessage)) {
       return;
@@ -194,6 +209,32 @@ void sendSnapshot() {
   }
 }
 
+void sendNameRelay() {
+  RadioNameEntry entries[LM_NODE_MAX];
+  const size_t count = locationCopyNameEntries(entries, LM_NODE_MAX);
+  if (count == 0) {
+    g_nameRelayIndex = 0;
+    return;
+  }
+  if (g_nameRelayIndex >= count) {
+    g_nameRelayIndex = 0;
+  }
+
+  RadioNameMessage msg;
+  memset(&msg, 0, sizeof(msg));
+  msg.magic = LM_RADIO_MAGIC;
+  msg.version = LM_RADIO_VERSION;
+  msg.type = LM_RADIO_TYPE_NAME;
+  msg.entry = entries[g_nameRelayIndex];
+  g_nameRelayIndex = (uint8_t)((g_nameRelayIndex + 1) % count);
+
+  const esp_err_t err = esp_now_send(
+      kBroadcastAddress, reinterpret_cast<const uint8_t *>(&msg), sizeof(msg));
+  if (err != ESP_OK) {
+    Serial.printf("[radio] name relay send failed: %d\n", (int)err);
+  }
+}
+
 } // namespace
 
 void radioBegin() {
@@ -237,6 +278,7 @@ void radioBegin() {
   const uint32_t now = millis();
   g_lastSnapshotAt = now;
   g_lastSnapshotLogAt = now - LM_RADIO_PEER_LOG_MS;
+  g_lastNameRelayAt = now - LM_RADIO_NAME_RELAY_INTERVAL_MS;
   g_radioReady = true;
   Serial.printf("[radio] hub listening on channel %d\n", LM_AP_CHANNEL);
 }
@@ -255,6 +297,12 @@ void radioLoop() {
     }
     if (packet.kind == LM_RADIO_TYPE_TEXT_ACK) {
       relayAck(packet.data.ack, now);
+      continue;
+    }
+    if (packet.kind == LM_RADIO_TYPE_NAME) {
+      locationUpdateNodeName(packet.data.name.entry.id,
+                             packet.data.name.entry.nodeName,
+                             packet.data.name.entry.vesselName);
       continue;
     }
 
@@ -286,6 +334,11 @@ void radioLoop() {
     g_lastSnapshotAt = now;
     sendSnapshot();
   }
+  if ((uint32_t)(now - g_lastNameRelayAt) >=
+      LM_RADIO_NAME_RELAY_INTERVAL_MS) {
+    g_lastNameRelayAt = now;
+    sendNameRelay();
+  }
 }
 
 #elif ROLE_NODE
@@ -294,6 +347,8 @@ void radioLoop() {
 #include <esp_system.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
+
+#include "node_identity.h"
 
 namespace {
 
@@ -305,6 +360,7 @@ struct NodeRxPacket {
   union {
     RadioNodeMessage node;
     RadioPeerSnapshot snapshot;
+    RadioNameMessage name;
     RadioTextMessage text;
     RadioTextAck ack;
   } data;
@@ -322,7 +378,10 @@ struct SeenEntry {
 struct PeerEntry {
   bool used = false;
   bool viaHub = false;
+  bool namesReceived = false;
   String id;
+  char nodeName[LM_NODE_NAME_MAX + 1] = {0};
+  char vesselName[LM_VESSEL_NAME_MAX + 1] = {0};
   bool hasFix = false;
   uint8_t satellites = 0;
   uint8_t gpsSource = LM_RADIO_GPS_UNKNOWN;
@@ -371,6 +430,8 @@ uint32_t g_lastFixSentAt = 0;
 uint32_t g_lastHeartbeatAt = 0;
 uint32_t g_lastPeerLogAt = 0;
 uint32_t g_lastSnapshotAt = 0;
+uint32_t g_lastNameAt = 0;
+volatile bool g_nameBroadcastPending = false;
 bool g_snapshotSeen = false;
 bool g_radioReady = false;
 QueueHandle_t g_rxQueue = nullptr;
@@ -587,7 +648,10 @@ PeerEntry *findPeer(const String &id) {
 void clearPeer(PeerEntry &peer) {
   peer.used = false;
   peer.viaHub = false;
+  peer.namesReceived = false;
   peer.id = String();
+  peer.nodeName[0] = '\0';
+  peer.vesselName[0] = '\0';
   peer.hasFix = false;
   peer.satellites = 0;
   peer.gpsSource = LM_RADIO_GPS_UNKNOWN;
@@ -657,7 +721,19 @@ void mergePeer(const PeerEntry &candidate, uint32_t now) {
       candidateAge <= currentAge + 10000UL;
 
   if (newerSeq || reboot || gainFix) {
-    *existing = candidate;
+    PeerEntry merged = candidate;
+    if (merged.nodeName[0] == '\0') {
+      strncpy(merged.nodeName, existing->nodeName,
+              sizeof(merged.nodeName) - 1);
+      merged.nodeName[sizeof(merged.nodeName) - 1] = '\0';
+    }
+    if (merged.vesselName[0] == '\0') {
+      strncpy(merged.vesselName, existing->vesselName,
+              sizeof(merged.vesselName) - 1);
+      merged.vesselName[sizeof(merged.vesselName) - 1] = '\0';
+    }
+    merged.namesReceived = merged.namesReceived || existing->namesReceived;
+    *existing = merged;
     logPeer(*existing, now, "upd");
     return;
   }
@@ -737,6 +813,29 @@ void updatePeerFromSnapshot(const RadioPeerSnapshot &snapshot, uint32_t now) {
   }
 }
 
+void updatePeerName(const RadioNameMessage &msg, uint32_t now) {
+  if (strcmp(msg.entry.id, g_nodeId) == 0) {
+    return;
+  }
+
+  PeerEntry *peer = findPeer(msg.entry.id);
+  if (peer == nullptr) {
+    peer = allocatePeer();
+    if (peer == nullptr) {
+      return;
+    }
+    peer->id = msg.entry.id;
+    peer->lastSeenAt = now;
+  }
+
+  strncpy(peer->nodeName, msg.entry.nodeName, sizeof(peer->nodeName) - 1);
+  peer->nodeName[sizeof(peer->nodeName) - 1] = '\0';
+  strncpy(peer->vesselName, msg.entry.vesselName,
+          sizeof(peer->vesselName) - 1);
+  peer->vesselName[sizeof(peer->vesselName) - 1] = '\0';
+  peer->namesReceived = true;
+}
+
 void onRadioPacket(const esp_now_recv_info_t *info, const uint8_t *data,
                    int len) {
   if (g_rxQueue == nullptr || len < 4) {
@@ -781,6 +880,18 @@ void onRadioPacket(const esp_now_recv_info_t *info, const uint8_t *data,
       return;
     }
     packet.kind = LM_RADIO_TYPE_TEXT_ACK;
+  } else if (type == LM_RADIO_TYPE_NAME) {
+    if (len < (int)sizeof(RadioNameMessage)) {
+      return;
+    }
+    memcpy(&packet.data.name, data, sizeof(packet.data.name));
+    packet.data.name.entry.id[LM_NODE_ID_MAX] = '\0';
+    packet.data.name.entry.nodeName[LM_NODE_NAME_MAX] = '\0';
+    packet.data.name.entry.vesselName[LM_VESSEL_NAME_MAX] = '\0';
+    if (!radioNameMessageValid(packet.data.name)) {
+      return;
+    }
+    packet.kind = LM_RADIO_TYPE_NAME;
   } else if (type == LM_RADIO_TYPE_PEER_SNAPSHOT) {
     if (len < (int)sizeof(RadioPeerSnapshot)) {
       return;
@@ -822,6 +933,8 @@ void processRxQueue(uint32_t now) {
       g_lastSnapshotAt = now;
       g_snapshotSeen = true;
       updatePeerFromSnapshot(packet.data.snapshot, now);
+    } else if (packet.kind == LM_RADIO_TYPE_NAME) {
+      updatePeerName(packet.data.name, now);
     } else if (packet.kind == LM_RADIO_TYPE_NODE_STATUS) {
       updatePeerFromNodeMessage(packet.data.node, packet.rssi, now);
     }
@@ -890,6 +1003,30 @@ void sendNodeStatus(const EffectiveFix &fix) {
     g_lastHeartbeatAt = now;
     Serial.printf("[radio] tx heartbeat id=%s boot=%u seq=%lu\n", g_nodeId,
                   (unsigned)g_bootId, (unsigned long)msg.seq);
+  }
+}
+
+void sendNodeName() {
+  RadioNameMessage msg;
+  memset(&msg, 0, sizeof(msg));
+  msg.magic = LM_RADIO_MAGIC;
+  msg.version = LM_RADIO_VERSION;
+  msg.type = LM_RADIO_TYPE_NAME;
+  strncpy(msg.entry.id, g_nodeId, sizeof(msg.entry.id) - 1);
+  strncpy(msg.entry.nodeName, nodeIdentityNodeName(),
+          sizeof(msg.entry.nodeName) - 1);
+  strncpy(msg.entry.vesselName, nodeIdentityVesselName(),
+          sizeof(msg.entry.vesselName) - 1);
+
+  const esp_err_t err = esp_now_send(
+      kBroadcastAddress, reinterpret_cast<const uint8_t *>(&msg), sizeof(msg));
+  g_lastNameAt = millis();
+  g_nameBroadcastPending = false;
+  if (err != ESP_OK) {
+    Serial.printf("[radio] name send failed: %d\n", (int)err);
+  } else {
+    Serial.printf("[radio] name tx node=\"%s\" vessel=\"%s\"\n",
+                  msg.entry.nodeName, msg.entry.vesselName);
   }
 }
 
@@ -967,6 +1104,29 @@ size_t radioCopyPeers(RadioPeerEntry *out, size_t maxCount) {
     entry.fixAgeMs = clampFixAge(effectiveAgeMs(g_peers[i], now));
     entry.ageS = clampFixAge((uint32_t)(now - g_peers[i].lastSeenAt) / 1000UL);
     entry.rssi = g_peers[i].rssi;
+    count++;
+  }
+  return count;
+}
+
+void radioRequestNameBroadcast() { g_nameBroadcastPending = true; }
+
+size_t radioCopyPeerNames(RadioNameEntry *out, size_t maxCount) {
+  if (out == nullptr || maxCount == 0) {
+    return 0;
+  }
+
+  size_t count = 0;
+  for (size_t i = 0; i < LM_NODE_MAX && count < maxCount; i++) {
+    if (!g_peers[i].used || !g_peers[i].namesReceived) {
+      continue;
+    }
+    RadioNameEntry &entry = out[count];
+    memset(&entry, 0, sizeof(entry));
+    strncpy(entry.id, g_peers[i].id.c_str(), sizeof(entry.id) - 1);
+    strncpy(entry.nodeName, g_peers[i].nodeName, sizeof(entry.nodeName) - 1);
+    strncpy(entry.vesselName, g_peers[i].vesselName,
+            sizeof(entry.vesselName) - 1);
     count++;
   }
   return count;
@@ -1108,6 +1268,8 @@ void radioBegin() {
   g_lastFixSentAt = now - LM_NODE_FIX_INTERVAL_MS;
   g_lastHeartbeatAt = now - LM_NODE_HEARTBEAT_MS;
   g_lastPeerLogAt = now;
+  g_lastNameAt = now - LM_RADIO_NAME_INTERVAL_MS;
+  g_nameBroadcastPending = true;
   g_radioReady = true;
 
   Serial.printf(
@@ -1138,6 +1300,11 @@ void radioLoop() {
     }
   } else if ((uint32_t)(now - g_lastHeartbeatAt) >= LM_NODE_HEARTBEAT_MS) {
     sendNodeStatus(fix);
+  }
+
+  if (g_nameBroadcastPending ||
+      (uint32_t)(now - g_lastNameAt) >= LM_RADIO_NAME_INTERVAL_MS) {
+    sendNodeName();
   }
 }
 

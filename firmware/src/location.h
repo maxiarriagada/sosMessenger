@@ -39,6 +39,10 @@ LocationResult locationUpdateNode(const String &nodeId, bool hasFix, double lat,
 
 void locationFillRadioSnapshot(RadioPeerSnapshot &snapshot);
 
+void locationUpdateNodeName(const String &nodeId, const char *nodeName,
+                            const char *vesselName);
+size_t locationCopyNameEntries(RadioNameEntry *out, size_t maxCount);
+
 LocationResult locationCreateRequest(const String &target,
                                      const String &requestedBy,
                                      String &messageOut);

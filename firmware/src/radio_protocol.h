@@ -11,6 +11,7 @@
 #define LM_RADIO_TYPE_PEER_SNAPSHOT 2
 #define LM_RADIO_TYPE_TEXT 3
 #define LM_RADIO_TYPE_TEXT_ACK 4
+#define LM_RADIO_TYPE_NAME 5
 
 #define LM_RADIO_GPS_UNKNOWN 0
 #define LM_RADIO_GPS_SERIAL 1
@@ -68,6 +69,19 @@ struct RadioPeerSnapshot {
   RadioPeerEntry peers[LM_NODE_MAX];
 };
 
+struct RadioNameEntry {
+  char id[LM_NODE_ID_MAX + 1];
+  char nodeName[LM_NODE_NAME_MAX + 1];
+  char vesselName[LM_VESSEL_NAME_MAX + 1];
+};
+
+struct RadioNameMessage {
+  uint16_t magic;
+  uint8_t version;
+  uint8_t type;
+  RadioNameEntry entry;
+};
+
 struct RadioTextMessage {
   uint16_t magic;
   uint8_t version;
@@ -106,6 +120,12 @@ static_assert(sizeof(RadioTextMessage) <= 250,
               "ESP-NOW text payload must fit in 250 bytes");
 static_assert(sizeof(RadioTextAck) == 48,
               "RadioTextAck layout changed");
+static_assert(sizeof(RadioNameEntry) == 111,
+              "RadioNameEntry layout changed");
+static_assert(sizeof(RadioNameMessage) == 116,
+              "RadioNameMessage layout changed");
+static_assert(sizeof(RadioNameMessage) <= 250,
+              "ESP-NOW name payload must fit in 250 bytes");
 
 inline bool radioIdValid(const char *id, size_t maxLen) {
   if (id == nullptr || id[0] == '\0') {
@@ -133,6 +153,12 @@ inline bool radioNodeMessageValid(const RadioNodeMessage &msg) {
 inline bool radioPeerSnapshotValid(const RadioPeerSnapshot &msg) {
   return msg.magic == LM_RADIO_MAGIC && msg.version == LM_RADIO_VERSION &&
          msg.type == LM_RADIO_TYPE_PEER_SNAPSHOT && msg.count <= LM_NODE_MAX;
+}
+
+inline bool radioNameMessageValid(const RadioNameMessage &msg) {
+  return msg.magic == LM_RADIO_MAGIC && msg.version == LM_RADIO_VERSION &&
+         msg.type == LM_RADIO_TYPE_NAME &&
+         radioIdValid(msg.entry.id, LM_NODE_ID_MAX);
 }
 
 inline bool radioTextTargetValid(const char *to) {

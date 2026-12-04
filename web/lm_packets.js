@@ -4,6 +4,8 @@ export const LM_BLE_TYPE_GPS = 1;
 export const LM_BLE_TYPE_STATUS = 2;
 export const LM_BLE_TYPE_TEXT = 3;
 export const LM_BLE_TYPE_TEXT_ACK = 4;
+export const LM_BLE_TYPE_NAME_CONFIG = 5;
+export const LM_BLE_TYPE_NAME = 6;
 export const LM_GPS_FLAG_VALID = 0x01;
 export const LM_TEXT_FLAG_BROADCAST = 0x01;
 export const LM_TEXT_ACK_RECEIVED = 0;
@@ -13,10 +15,16 @@ export const LM_TEXT_PACKET_BYTES = 232;
 export const LM_TEXT_ACK_BYTES = 48;
 export const LM_GPS_PACKET_BYTES = 28;
 export const LM_STATUS_PACKET_BYTES = 56;
+export const LM_NODE_NAME_MAX_BYTES = 32;
+export const LM_VESSEL_NAME_MAX_BYTES = 60;
+export const LM_NAME_CONFIG_PACKET_BYTES = 4 + 33 + 61;
 
 export const LM_RADIO_MAGIC = 0x4c4d;
 export const LM_RADIO_VERSION = 2;
 export const LM_RADIO_TYPE_PEER_SNAPSHOT = 2;
+export const LM_RADIO_TYPE_NAME = 5;
+export const LM_NAME_ENTRY_BYTES = 17 + 33 + 61;
+export const LM_NAME_PACKET_BYTES = 4 + LM_NAME_ENTRY_BYTES;
 export const LM_NODE_MAX = 4;
 export const LM_PEER_ENTRY_BYTES = 56;
 export const LM_PEER_SNAPSHOT_HEADER_BYTES = 12;
@@ -61,10 +69,31 @@ function readFixedString(view, offset, length) {
 
 function writeFixedString(view, offset, length, value) {
   const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-  const encoded = encoder.encode(String(value ?? ''));
-  const count = Math.min(encoded.length, length);
+  const encoded = encoder.encode(truncateUtf8(value, length));
   bytes.fill(0, offset, offset + length);
-  bytes.set(encoded.subarray(0, count), offset);
+  bytes.set(encoded, offset);
+}
+
+export function truncateUtf8(value, maxBytes) {
+  const text = String(value ?? '');
+  const limit = Math.max(0, Math.trunc(Number(maxBytes) || 0));
+  if (limit === 0) {
+    return '';
+  }
+  if (utf8Length(text) <= limit) {
+    return text;
+  }
+  let result = '';
+  let used = 0;
+  for (const char of text) {
+    const size = encoder.encode(char).length;
+    if (used + size > limit) {
+      break;
+    }
+    result += char;
+    used += size;
+  }
+  return result;
 }
 
 export function utf8Length(value) {
@@ -231,6 +260,51 @@ export function decodeTextAck(value) {
     fromBootId: view.getUint16(42, true),
     status,
     isError: status === LM_TEXT_ACK_ERROR,
+  };
+}
+
+export function encodeNameConfigPacket(packet = {}) {
+  const bytes = new Uint8Array(LM_NAME_CONFIG_PACKET_BYTES);
+  const view = viewOf(bytes);
+  view.setUint16(0, LM_BLE_MAGIC, true);
+  view.setUint8(2, LM_BLE_VERSION);
+  view.setUint8(3, LM_BLE_TYPE_NAME_CONFIG);
+  writeFixedString(
+    view,
+    4,
+    33,
+    truncateUtf8(packet.nodeName, LM_NODE_NAME_MAX_BYTES),
+  );
+  writeFixedString(
+    view,
+    37,
+    61,
+    truncateUtf8(packet.vesselName, LM_VESSEL_NAME_MAX_BYTES),
+  );
+  return bytes;
+}
+
+export function decodeNamePacket(value) {
+  const bytes = toBytes(value);
+  if (!bytes || bytes.length < LM_NAME_PACKET_BYTES) {
+    return null;
+  }
+  const view = viewOf(bytes);
+  if (
+    view.getUint16(0, true) !== LM_BLE_MAGIC ||
+    view.getUint8(2) !== LM_BLE_VERSION ||
+    view.getUint8(3) !== LM_BLE_TYPE_NAME
+  ) {
+    return null;
+  }
+  const id = readFixedString(view, 4, 17);
+  if (!id) {
+    return null;
+  }
+  return {
+    id,
+    nodeName: readFixedString(view, 21, 33),
+    vesselName: readFixedString(view, 54, 61),
   };
 }
 

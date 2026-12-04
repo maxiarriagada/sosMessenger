@@ -3,24 +3,32 @@ import assert from 'node:assert/strict';
 import {
   LM_BLE_MAGIC,
   LM_BLE_TYPE_GPS,
+  LM_BLE_TYPE_NAME,
+  LM_BLE_TYPE_NAME_CONFIG,
   LM_BLE_TYPE_STATUS,
   LM_BLE_TYPE_TEXT,
   LM_BLE_TYPE_TEXT_ACK,
   LM_BLE_VERSION,
   LM_GPS_FLAG_VALID,
+  LM_NAME_CONFIG_PACKET_BYTES,
+  LM_NAME_PACKET_BYTES,
   LM_PEER_SNAPSHOT_HEADER_BYTES,
   LM_RADIO_MAGIC,
+  LM_RADIO_TYPE_NAME,
   LM_RADIO_TYPE_PEER_SNAPSHOT,
   LM_RADIO_VERSION,
   LM_TEXT_FLAG_BROADCAST,
   decodeGpsPacket,
+  decodeNamePacket,
   decodePeerSnapshot,
   decodeStatus,
   decodeText,
   decodeTextAck,
   encodeGpsPacket,
+  encodeNameConfigPacket,
   encodeTextPacket,
   randomMsgId,
+  truncateUtf8,
   utf8Length,
 } from '../lm_packets.js';
 
@@ -232,6 +240,47 @@ test('peer snapshot decode', () => {
   assert.equal(peer.rssi, -67);
 });
 
+test('name config packet truncates UTF-8 without splitting characters', () => {
+  const bytes = encodeNameConfigPacket({
+    nodeName: 'Á'.repeat(20),
+    vesselName: 'Mar'.repeat(30),
+  });
+  assert.equal(bytes.length, LM_NAME_CONFIG_PACKET_BYTES);
+  const view = new DataView(bytes.buffer);
+  assert.equal(view.getUint16(0, true), LM_BLE_MAGIC);
+  assert.equal(view.getUint8(2), LM_BLE_VERSION);
+  assert.equal(view.getUint8(3), LM_BLE_TYPE_NAME_CONFIG);
+  const nodeName = new TextDecoder().decode(bytes.subarray(4, 37));
+  const vesselName = new TextDecoder().decode(bytes.subarray(37, 98));
+  assert.equal(utf8Length(nodeName.replace(/\0+$/, '')), 32);
+  assert.equal(utf8Length(vesselName.replace(/\0+$/, '')), 60);
+  assert.equal(nodeName.includes('\ufffd'), false);
+  assert.equal(vesselName.includes('\ufffd'), false);
+});
+
+test('truncateUtf8 keeps valid code points within the byte limit', () => {
+  assert.equal(truncateUtf8('á'.repeat(20), 32), 'á'.repeat(16));
+  assert.equal(truncateUtf8('a😀b', 4), 'a');
+  assert.equal(truncateUtf8('😀😀', 7), '😀');
+  assert.equal(truncateUtf8('texto', 10), 'texto');
+  assert.equal(truncateUtf8('texto', 0), '');
+});
+
+test('name notification decode', () => {
+  const bytes = new Uint8Array(LM_NAME_PACKET_BYTES);
+  const view = new DataView(bytes.buffer);
+  view.setUint16(0, LM_BLE_MAGIC, true);
+  view.setUint8(2, LM_BLE_VERSION);
+  view.setUint8(3, LM_BLE_TYPE_NAME);
+  writeFixed(view, 4, 17, 'A608');
+  writeFixed(view, 21, 33, 'Guardia Norte');
+  writeFixed(view, 54, 61, 'Albatros');
+  const name = decodeNamePacket(bytes);
+  assert.equal(name.id, 'A608');
+  assert.equal(name.nodeName, 'Guardia Norte');
+  assert.equal(name.vesselName, 'Albatros');
+});
+
 test('invalid magic is rejected', () => {
   const bytes = new Uint8Array(56);
   assert.equal(decodeStatus(bytes), null);
@@ -239,6 +288,7 @@ test('invalid magic is rejected', () => {
   assert.equal(decodeTextAck(bytes), null);
   assert.equal(decodePeerSnapshot(bytes), null);
   assert.equal(decodeGpsPacket(bytes), null);
+  assert.equal(decodeNamePacket(bytes), null);
   assert.equal(decodeStatus(new Uint8Array(10)), null);
 });
 
@@ -257,6 +307,11 @@ test('constants match firmware contract', () => {
   assert.equal(LM_BLE_TYPE_STATUS, 2);
   assert.equal(LM_BLE_TYPE_TEXT, 3);
   assert.equal(LM_BLE_TYPE_TEXT_ACK, 4);
+  assert.equal(LM_BLE_TYPE_NAME_CONFIG, 5);
+  assert.equal(LM_BLE_TYPE_NAME, 6);
+  assert.equal(LM_RADIO_TYPE_NAME, 5);
+  assert.equal(LM_NAME_CONFIG_PACKET_BYTES, 98);
+  assert.equal(LM_NAME_PACKET_BYTES, 115);
   assert.equal(LM_GPS_FLAG_VALID, 1);
   assert.equal(LM_TEXT_FLAG_BROADCAST, 1);
 });

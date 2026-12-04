@@ -13,6 +13,7 @@
 #include "wifi_ap.h"
 #else
 #include "ble_link.h"
+#include "node_identity.h"
 #endif
 
 static const char *roleName() {
@@ -45,6 +46,7 @@ void setup() {
   captivePortalBegin();
   webServerBegin();
 #else
+  nodeIdentityBegin();
   radioBegin();
   bleBegin();
 #endif

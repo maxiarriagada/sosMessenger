@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { LmBle, LM_BLE_UUIDS } from '../lm_ble.js';
 import {
   LM_BLE_MAGIC,
+  LM_BLE_TYPE_NAME,
   LM_BLE_TYPE_STATUS,
   LM_BLE_TYPE_TEXT_ACK,
   LM_BLE_VERSION,
+  LM_NAME_PACKET_BYTES,
   LM_PEER_SNAPSHOT_HEADER_BYTES,
   LM_RADIO_MAGIC,
   LM_RADIO_TYPE_PEER_SNAPSHOT,
@@ -13,6 +15,7 @@ import {
   decodeGpsPacket,
   decodeText,
   encodeGpsPacket,
+  encodeNameConfigPacket,
   encodeTextPacket,
 } from '../lm_packets.js';
 
@@ -73,6 +76,18 @@ function peerBytes() {
   return bytes;
 }
 
+function nameBytes() {
+  const bytes = new Uint8Array(LM_NAME_PACKET_BYTES);
+  const view = new DataView(bytes.buffer);
+  view.setUint16(0, LM_BLE_MAGIC, true);
+  view.setUint8(2, LM_BLE_VERSION);
+  view.setUint8(3, LM_BLE_TYPE_NAME);
+  writeFixed(view, 4, 17, 'A608');
+  writeFixed(view, 21, 33, 'Guardia Norte');
+  writeFixed(view, 54, 61, 'Albatros');
+  return bytes;
+}
+
 function ackBytes(msgId = 123) {
   const bytes = new Uint8Array(48);
   const view = new DataView(bytes.buffer);
@@ -126,6 +141,8 @@ function makeDevice() {
     [LM_BLE_UUIDS.status]: new FakeCharacteristic(),
     [LM_BLE_UUIDS.textRx]: new FakeCharacteristic(),
     [LM_BLE_UUIDS.textTx]: new FakeCharacteristic(),
+    [LM_BLE_UUIDS.nameRx]: new FakeCharacteristic(),
+    [LM_BLE_UUIDS.nameTx]: new FakeCharacteristic(),
   };
   chars[LM_BLE_UUIDS.status].value = new DataView(statusBytes().buffer);
   const service = {
@@ -172,6 +189,8 @@ test('BLE service connects, parses notifications and writes packets', async () =
   assert.equal(chars[LM_BLE_UUIDS.status].notifying, true);
   assert.equal(chars[LM_BLE_UUIDS.peerTx].notifying, true);
   assert.equal(chars[LM_BLE_UUIDS.textTx].notifying, true);
+  assert.equal(chars[LM_BLE_UUIDS.nameTx].notifying, true);
+  assert.equal(ble.nameReady, true);
 
   chars[LM_BLE_UUIDS.status].notify(statusBytes({ nodeId: 'A608', hasFix: 0, seq: 8 }));
   assert.equal(ble.status.nodeId, 'A608');
@@ -203,6 +222,14 @@ test('BLE service connects, parses notifications and writes packets', async () =
   assert.equal(acks[0].msgId, 55);
   assert.equal(acks[0].isError, false);
 
+  chars[LM_BLE_UUIDS.nameTx].notify(nameBytes());
+  assert.equal(ble.getName('A608').nodeName, 'Guardia Norte');
+  assert.equal(ble.nameFor('A608'), 'Guardia Norte');
+  assert.equal(ble.snapshot().names.length, 1);
+  const nameUpdatedAt = ble.getName('A608').updatedAt;
+  chars[LM_BLE_UUIDS.nameTx].notify(nameBytes());
+  assert.equal(ble.getName('A608').updatedAt, nameUpdatedAt);
+
   const gps = encodeGpsPacket({
     seq: 12,
     lat: 4.6,
@@ -224,10 +251,28 @@ test('BLE service connects, parses notifications and writes packets', async () =
   assert.equal(chars[LM_BLE_UUIDS.textRx].writes[0].mode, 'with');
   assert.equal(decodeText(chars[LM_BLE_UUIDS.textRx].writes[0].bytes).text, 'adios');
 
+  const names = encodeNameConfigPacket({ nodeName: 'Nodo', vesselName: 'Barco' });
+  assert.equal(await ble.writeNames(names), true);
+  assert.equal(chars[LM_BLE_UUIDS.nameRx].writes.length, 1);
+  assert.equal(chars[LM_BLE_UUIDS.nameRx].writes[0].mode, 'with');
+
   await ble.disconnect();
   assert.equal(ble.connected, false);
   assert.equal(ble.status, null);
   assert.equal(ble.peers.length, 0);
+  assert.equal(ble.names.size, 0);
+});
+
+test('name characteristics are optional for older firmware', async () => {
+  const ble = new LmBle();
+  const { device, chars } = makeDevice();
+  delete chars[LM_BLE_UUIDS.nameRx];
+  delete chars[LM_BLE_UUIDS.nameTx];
+  await ble.connectDevice(device);
+  assert.equal(ble.connected, true);
+  assert.equal(ble.nameReady, false);
+  assert.equal(await ble.writeNames(new Uint8Array(98)), false);
+  await ble.disconnect();
 });
 
 test('text write falls back to without response', async () => {

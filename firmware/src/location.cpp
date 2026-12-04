@@ -32,7 +32,10 @@ struct PhoneEntry {
 
 struct NodeEntry {
   bool used = false;
+  bool namesReceived = false;
   String id;
+  char nodeName[LM_NODE_NAME_MAX + 1] = {0};
+  char vesselName[LM_VESSEL_NAME_MAX + 1] = {0};
   uint32_t lastSeenAt = 0;
   uint8_t satellites = 0;
   uint8_t gpsSource = LM_RADIO_GPS_UNKNOWN;
@@ -106,6 +109,22 @@ bool validLabel(const String &label) {
   return true;
 }
 
+void copyNameField(const char *input, char *output, size_t outputSize) {
+  if (output == nullptr || outputSize == 0) {
+    return;
+  }
+  output[0] = '\0';
+  if (input == nullptr) {
+    return;
+  }
+  size_t length = 0;
+  while (length < outputSize - 1 && input[length] != '\0') {
+    length++;
+  }
+  memcpy(output, input, length);
+  output[length] = '\0';
+}
+
 bool isPhoneSource(const String &source) {
   return source.startsWith("phone:");
 }
@@ -150,7 +169,10 @@ void clearPhone(PhoneEntry &phone) {
 
 void clearNode(NodeEntry &node) {
   node.used = false;
+  node.namesReceived = false;
   node.id = String();
+  node.nodeName[0] = '\0';
+  node.vesselName[0] = '\0';
   node.lastSeenAt = 0;
   node.satellites = 0;
   node.gpsSource = LM_RADIO_GPS_UNKNOWN;
@@ -623,12 +645,80 @@ LocationResult locationUpdateNode(const String &nodeId, bool hasFix, double lat,
   node->fix.accuracy = accuracy;
   node->fix.at = now;
   node->fix.source = String("node:") + node->id;
-  node->fix.label = String("Nodo ") + node->id;
+  node->fix.label = node->nodeName[0] != '\0'
+                        ? String(node->nodeName)
+                        : String("Nodo ") + node->id;
 
   Serial.printf("[location] node=%s src=%s rssi=%d lat=%.6f lon=%.6f sat=%u\n",
                 node->id.c_str(), radioGpsSourceName(gpsSource), (int)rssi, lat,
                 lon, (unsigned)satellites);
   return LocationResult::Ok;
+}
+
+void locationUpdateNodeName(const String &nodeId, const char *nodeName,
+                            const char *vesselName) {
+  AppLock lock(100);
+  if (!lock.locked()) {
+    return;
+  }
+
+  String id = nodeId;
+  id.trim();
+  if (!validId(id, 1, LM_NODE_ID_MAX)) {
+    return;
+  }
+
+  const uint32_t now = millis();
+  NodeEntry *node = findNode(id);
+  if (node == nullptr) {
+    node = allocateNode(now);
+    if (node == nullptr) {
+      return;
+    }
+    node->id = id;
+    node->lastSeenAt = now;
+  }
+
+  copyNameField(nodeName, node->nodeName, sizeof(node->nodeName));
+  copyNameField(vesselName, node->vesselName, sizeof(node->vesselName));
+  node->namesReceived = true;
+
+  if (node->fix.valid) {
+    node->fix.label = node->nodeName[0] != '\0'
+                          ? String(node->nodeName)
+                          : String("Nodo ") + node->id;
+  }
+
+  Serial.printf("[location] node=%s name=\"%s\" vessel=\"%s\"\n",
+                node->id.c_str(), node->nodeName, node->vesselName);
+}
+
+size_t locationCopyNameEntries(RadioNameEntry *out, size_t maxCount) {
+  if (out == nullptr || maxCount == 0) {
+    return 0;
+  }
+
+  AppLock lock(100);
+  if (!lock.locked()) {
+    return 0;
+  }
+
+  const uint32_t now = millis();
+  size_t count = 0;
+  for (size_t i = 0; i < LM_NODE_MAX && count < maxCount; i++) {
+    NodeEntry &node = g_nodes[i];
+    if (!node.used || !node.namesReceived ||
+        (uint32_t)(now - node.lastSeenAt) >= LM_NODE_SEEN_MS) {
+      continue;
+    }
+    RadioNameEntry &entry = out[count];
+    memset(&entry, 0, sizeof(entry));
+    strncpy(entry.id, node.id.c_str(), sizeof(entry.id) - 1);
+    strncpy(entry.nodeName, node.nodeName, sizeof(entry.nodeName) - 1);
+    strncpy(entry.vesselName, node.vesselName, sizeof(entry.vesselName) - 1);
+    count++;
+  }
+  return count;
 }
 
 void locationFillRadioSnapshot(RadioPeerSnapshot &snapshot) {

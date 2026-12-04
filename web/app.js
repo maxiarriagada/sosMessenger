@@ -30,6 +30,7 @@ import {
   filterPeersByView,
   findGroup,
   formatGroupView,
+  isGroupDraftDirty,
   migrateLegacyView,
   normalizeGroups,
   normalizeNodeId,
@@ -43,12 +44,26 @@ import {
 import {
   LM_TEXT_FLAG_BROADCAST,
   encodeGpsPacket,
+  encodeNameConfigPacket,
   encodeTextPacket,
   nowSeconds,
   randomMsgId,
   sourceName,
   utf8Length,
 } from './lm_packets.js';
+import {
+  NODE_NAMES_KEY,
+  NODE_NAMES_PENDING_KEY,
+  OWN_NODE_NAME_KEY,
+  mergeNameCache,
+  nodeDisplayName,
+  nodeNameFor,
+  nodeWithId,
+  normalizeNameCache,
+  normalizeNodeName,
+  normalizeVesselName,
+  vesselNameFor,
+} from './lm_names.js';
 import {
   ACTIVE_REGION_KEY,
   OFFLINE_MODE_KEY,
@@ -650,6 +665,12 @@ const state = {
   navLine: null,
   peerLines: new Map(),
   nodeIdentity: null,
+  nodeName: normalizeNodeName(loadPreference(OWN_NODE_NAME_KEY, '')),
+  nodeNames: normalizeNameCache(loadPreference(NODE_NAMES_KEY, {})),
+  pendingNames: normalizePendingNames(
+    loadPreference(NODE_NAMES_PENDING_KEY, null),
+  ),
+  namesFlushInFlight: false,
   unread: 0,
   notifySupported: typeof Notification !== 'undefined',
   flushing: false,
@@ -717,6 +738,7 @@ function bindEvents() {
   $('mapExpandBtn')?.addEventListener('click', toggleMapExpanded);
   window.addEventListener('online', onNetworkStatusChange);
   window.addEventListener('offline', onNetworkStatusChange);
+  window.addEventListener('beforeunload', onBeforeUnload);
   $('mapEmpty')?.addEventListener('click', handleMapSurfaceClick);
   $('mapCard')?.addEventListener('pointerdown', (event) => {
     if (event.target.closest('.card-head, .map-expand-btn')) {
@@ -805,6 +827,10 @@ function onBleState(snapshot) {
       bootId: snapshot.status.bootId,
     };
   }
+  const namesChanged = applyIncomingNodeNames(snapshot.names);
+  if (snapshot.connected && state.pendingNames) {
+    void flushPendingNames();
+  }
   if (snapshot.connected && snapshot.deviceId) {
     state.autoConnectNode = true;
     state.lastBleDeviceId = snapshot.deviceId;
@@ -812,6 +838,9 @@ function onBleState(snapshot) {
     savePreference('lm_ble_device_id_v1', snapshot.deviceId);
   }
   render();
+  if (namesChanged) {
+    renderMessages();
+  }
   flushPending();
 }
 
@@ -833,21 +862,22 @@ function onIncomingText(event) {
     state.unread += 1;
     notifyMessage(message);
   }
+  const fromLabel = message.from ? nodeLabel(message.from) : 'peer';
   if (sosCancel) {
     handleSosCancelMessage(message, sosCancel);
   } else if (sos) {
-    toast(`SOS recibido de ${message.from || 'peer'}`);
+    toast(`SOS recibido de ${fromLabel}`);
   } else if (track) {
     toast(
       track.kind === 'REQ'
-        ? `Trackeo solicitado por ${message.from || 'peer'}`
-        : `Trackeo confirmado por ${message.from || 'peer'}`,
+        ? `Trackeo solicitado por ${fromLabel}`
+        : `Trackeo confirmado por ${fromLabel}`,
     );
     if (track.kind === 'REQ') {
       respondToTrackRequest(message, track);
     }
   } else {
-    toast(`Mensaje de ${message.from || 'peer'}`);
+    toast(`Mensaje de ${fromLabel}`);
   }
 }
 
@@ -904,7 +934,7 @@ function notifyMessage(message) {
   if (!state.notifySupported || Notification.permission !== 'granted') {
     return;
   }
-  const from = message.from || 'peer';
+  const from = message.from ? nodeLabel(message.from) : 'peer';
   const track = parseTrackText(message.text);
   const title = parseSosText(message.text)
     ? `SOS de ${from}`
@@ -1015,6 +1045,7 @@ function render() {
   renderSupport(snapshot);
   renderConnection(snapshot);
   renderNode(snapshot);
+  renderVessel();
   renderGps();
   renderTrackPanel();
   renderPeers(snapshot);
@@ -1034,7 +1065,7 @@ function render() {
 function renderHeader(snapshot) {
   const status = snapshot.status;
   const subtitle = snapshot.connected
-    ? `${status?.nodeId || snapshot.deviceName}${snapshot.deviceId ? ` · ${snapshot.deviceId}` : ''}`
+    ? `${status?.nodeId ? nodeLabel(status.nodeId) : snapshot.deviceName}${snapshot.deviceId ? ` · ${snapshot.deviceId}` : ''}`
     : snapshot.connecting
       ? 'Conectando...'
       : snapshot.reconnecting
@@ -1103,24 +1134,141 @@ function formatVesselTrip(trip) {
   return parts.length ? parts.join(' · ') : 'Sin datos registrados';
 }
 
+function currentOwnNodeId() {
+  return normalizeNodeId(state.nodeIdentity?.id || ble.status?.nodeId || '');
+}
+
+function nodeLabel(id) {
+  return nodeDisplayName(state.nodeNames, id);
+}
+
+function nodeLabelWithId(id) {
+  return nodeWithId(state.nodeNames, id);
+}
+
+function saveNodeNamesCache(next) {
+  state.nodeNames = next;
+  savePreference(NODE_NAMES_KEY, next);
+}
+
+function normalizePendingNames(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  return {
+    nodeName: normalizeNodeName(raw.nodeName),
+    vesselName: normalizeVesselName(raw.vesselName),
+  };
+}
+
+function applyIncomingNodeNames(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return false;
+  }
+  const merged = mergeNameCache(state.nodeNames, entries);
+  const changed = JSON.stringify(merged) !== JSON.stringify(state.nodeNames);
+  if (changed) {
+    saveNodeNamesCache(merged);
+  }
+  const ownId = currentOwnNodeId();
+  if (!ownId || state.pendingNames) {
+    return changed;
+  }
+  const own = state.nodeNames[ownId];
+  if (!own) {
+    return changed;
+  }
+  if (own.nodeName !== state.nodeName) {
+    state.nodeName = own.nodeName;
+    savePreference(OWN_NODE_NAME_KEY, state.nodeName);
+  }
+  if (own.vesselName !== (state.vessel?.name || '')) {
+    state.vessel = { ...(state.vessel || {}), name: own.vesselName };
+    savePreference(VESSEL_KEY, state.vessel);
+  }
+  return changed;
+}
+
+async function flushPendingNames() {
+  if (
+    !state.pendingNames ||
+    state.namesFlushInFlight ||
+    !ble.connected ||
+    !ble.nameReady
+  ) {
+    return false;
+  }
+  state.namesFlushInFlight = true;
+  const pendingToken = state.pendingNames;
+  const pending = {
+    nodeName: normalizeNodeName(pendingToken.nodeName),
+    vesselName: normalizeVesselName(pendingToken.vesselName),
+  };
+  try {
+    const ok = await ble.writeNames(encodeNameConfigPacket(pending));
+    if (ok && state.pendingNames === pendingToken) {
+      state.nodeName = pending.nodeName;
+      state.vessel = { ...state.vessel, name: pending.vesselName };
+      savePreference(OWN_NODE_NAME_KEY, pending.nodeName);
+      savePreference(VESSEL_KEY, state.vessel);
+      const ownId = currentOwnNodeId();
+      if (ownId) {
+        saveNodeNamesCache(
+          mergeNameCache(state.nodeNames, [
+            {
+              id: ownId,
+              nodeName: pending.nodeName,
+              vesselName: pending.vesselName,
+              updatedAt: Date.now(),
+            },
+          ]),
+        );
+      }
+      state.pendingNames = null;
+      savePreference(NODE_NAMES_PENDING_KEY, null);
+      toast('Nombres sincronizados con el nodo');
+    }
+    return ok;
+  } finally {
+    state.namesFlushInFlight = false;
+    renderVessel();
+  }
+}
+
 function renderVessel() {
   const vessel = state.vessel || {};
-  const summary = [vessel.name, vessel.registration, vessel.type].filter(Boolean).join(' · ');
+  const summary = [state.nodeName, vessel.name, vessel.registration, vessel.type]
+    .filter(Boolean)
+    .join(' · ');
   const summaryEl = $('vesselSummary');
   if (summaryEl) {
     summaryEl.textContent = summary || 'Sin datos cargados';
   }
+  const nodeNameInput = $('nodeNameInput');
+  if (nodeNameInput && document.activeElement !== nodeNameInput) {
+    nodeNameInput.value = state.nodeName || '';
+  }
   const nameInput = $('vesselNameInput');
-  if (nameInput) {
+  if (nameInput && document.activeElement !== nameInput) {
     nameInput.value = vessel.name || '';
   }
   const registrationInput = $('vesselRegistrationInput');
-  if (registrationInput) {
+  if (registrationInput && document.activeElement !== registrationInput) {
     registrationInput.value = vessel.registration || '';
   }
   const typeInput = $('vesselTypeInput');
-  if (typeInput) {
+  if (typeInput && document.activeElement !== typeInput) {
     typeInput.value = vessel.type || '';
+  }
+  const syncHint = $('namesSyncHint');
+  if (syncHint) {
+    const message = state.pendingNames
+      ? 'Nombres pendientes de envío al nodo.'
+      : ble.connected && !ble.nameReady
+        ? 'Este firmware no permite configurar nombres por BLE.'
+        : '';
+    syncHint.textContent = message;
+    syncHint.hidden = !message;
   }
   const lastTripEl = $('vesselLastTrip');
   if (lastTripEl) {
@@ -1129,16 +1277,56 @@ function renderVessel() {
   }
 }
 
-function saveVesselData() {
+async function saveVesselData() {
+  const saveToken = (state.namesSaveSeq || 0) + 1;
+  state.namesSaveSeq = saveToken;
   const vessel = {
-    name: $('vesselNameInput')?.value.trim() || '',
+    name: normalizeVesselName($('vesselNameInput')?.value),
     registration: $('vesselRegistrationInput')?.value.trim() || '',
     type: $('vesselTypeInput')?.value.trim() || '',
   };
+  const nodeName = normalizeNodeName($('nodeNameInput')?.value);
+  state.nodeName = nodeName;
   state.vessel = vessel;
+  savePreference(OWN_NODE_NAME_KEY, nodeName);
   savePreference(VESSEL_KEY, vessel);
+  const pending = { nodeName, vesselName: vessel.name };
+  state.pendingNames = pending;
+  savePreference(NODE_NAMES_PENDING_KEY, pending);
+  let sent = false;
+  if (ble.connected && ble.nameReady) {
+    sent = await ble.writeNames(encodeNameConfigPacket(pending));
+  }
+  if (state.namesSaveSeq !== saveToken) {
+    return;
+  }
+  state.nodeName = nodeName;
+  state.vessel = { ...state.vessel, name: vessel.name };
+  savePreference(OWN_NODE_NAME_KEY, nodeName);
+  savePreference(VESSEL_KEY, state.vessel);
+  const ownId = currentOwnNodeId();
+  if (ownId) {
+    saveNodeNamesCache(
+      mergeNameCache(state.nodeNames, [
+        {
+          id: ownId,
+          nodeName,
+          vesselName: vessel.name,
+          updatedAt: Date.now(),
+        },
+      ]),
+    );
+  }
+  state.pendingNames = sent ? null : pending;
+  savePreference(NODE_NAMES_PENDING_KEY, state.pendingNames);
   renderVessel();
-  toast('Datos de la embarcación guardados');
+  toast(
+    sent
+      ? 'Nombres guardados y enviados al nodo'
+      : ble.connected
+        ? 'Datos guardados; no se pudieron enviar los nombres al nodo'
+        : 'Datos guardados; nombres pendientes para la próxima conexión',
+  );
 }
 
 function openVesselTripModal(loadCurrent = false) {
@@ -1178,8 +1366,10 @@ function saveVesselTrip() {
 
 function renderConnection(snapshot) {
   const connected = snapshot.connected;
+  const ownId = snapshot.status?.nodeId || '';
+  const ownLabel = ownId ? nodeLabelWithId(ownId) : snapshot.deviceName;
   $('connectionDetail').textContent = connected
-    ? `${snapshot.deviceName}${snapshot.deviceId ? ` · ${snapshot.deviceId}` : ''}`
+    ? `${ownLabel}${snapshot.deviceId ? ` · ${snapshot.deviceId}` : ''}`
     : snapshot.reconnecting
       ? snapshot.lastEvent || 'Reconectando...'
       : 'Conectá el nodo LM por Bluetooth';
@@ -1280,6 +1470,9 @@ function renderNode(snapshot) {
   }
   const rows = [
     ['ID', status.nodeId || '—'],
+    ...(nodeNameFor(state.nodeNames, status.nodeId)
+      ? [['Nombre', nodeLabel(status.nodeId)]]
+      : []),
     ['Origen GPS', sourceName(status.gpsSource)],
     ['Satélites', String(status.satellites)],
     ['Edad fix', formatMs(status.fixAgeMs)],
@@ -1570,10 +1763,18 @@ function renderNearby(snapshot) {
     copy.className = 'nearby-copy';
     const title = document.createElement('span');
     title.className = 'nearby-title';
-    title.textContent = `LM-${peer.id}`;
+    title.textContent = nodeLabel(peer.id);
     const meta = document.createElement('span');
     meta.className = 'nearby-meta';
-    const parts = [route.distanceText, route.headingText];
+    const parts = [];
+    if (nodeNameFor(state.nodeNames, peer.id)) {
+      parts.push(`LM-${peer.id}`);
+    }
+    const vessel = vesselNameFor(state.nodeNames, peer.id);
+    if (vessel) {
+      parts.push(vessel);
+    }
+    parts.push(route.distanceText, route.headingText);
     if (Number.isFinite(state.heading)) {
       parts.push(formatRelative(route.relative));
     }
@@ -1624,15 +1825,23 @@ function renderPeers(snapshot) {
     copy.className = 'peer-copy';
     const title = document.createElement('div');
     title.className = 'peer-title';
-    title.textContent = peer.id || '—';
+    title.textContent = peer.id ? nodeLabel(peer.id) : '—';
     const sub = document.createElement('p');
     sub.className = 'peer-sub';
-    const parts = [
+    const parts = [];
+    if (peer.id && nodeNameFor(state.nodeNames, peer.id)) {
+      parts.push(`LM-${peer.id}`);
+    }
+    const vessel = peer.id ? vesselNameFor(state.nodeNames, peer.id) : '';
+    if (vessel) {
+      parts.push(vessel);
+    }
+    parts.push(
       sourceName(peer.gpsSource),
       `${peer.satellites} sat`,
       `LoRa ${peer.rssi} dBm`,
       `edad ${peer.ageS} s`,
-    ];
+    );
     if (peer.hasFix && ownHasFix && Number.isFinite(ownLat) && Number.isFinite(ownLon)) {
       const distance = formatDistance(ownLat, ownLon, peer.lat, peer.lon);
       if (distance) {
@@ -1664,6 +1873,57 @@ function persistNodeGroups() {
   savePreference(NODE_GROUPS_KEY, state.nodeGroups);
 }
 
+function getGroupEditorDirty() {
+  if (!state.groupEditingId) {
+    return false;
+  }
+  const group = findGroup(state.nodeGroups, state.groupEditingId);
+  if (!group) {
+    return false;
+  }
+  return isGroupDraftDirty(group, {
+    name: state.groupDraftName,
+    nodeIds: [...state.groupDraftNodeIds],
+  });
+}
+
+function confirmDiscardGroupDraft(action) {
+  if (!getGroupEditorDirty()) {
+    return true;
+  }
+  return window.confirm(
+    `Hay cambios sin guardar en el grupo. ¿Querés descartarlos y ${action}?`,
+  );
+}
+
+function onBeforeUnload(event) {
+  if (!getGroupEditorDirty()) {
+    return;
+  }
+  event.preventDefault();
+  event.returnValue = '';
+}
+
+function updateGroupDirtyUi() {
+  const dirty = getGroupEditorDirty();
+  const editor = document.querySelector('[data-group-editor]');
+  if (editor) {
+    const badge = editor.querySelector('[data-group-dirty-badge]');
+    const hint = editor.querySelector('[data-group-dirty-hint]');
+    const saveBtn = editor.querySelector('[data-group-save]');
+    if (badge) {
+      badge.hidden = !dirty;
+    }
+    if (hint) {
+      hint.hidden = !dirty;
+    }
+    if (saveBtn) {
+      saveBtn.disabled = !dirty;
+    }
+  }
+  renderNodeViewControls();
+}
+
 function ensureNodeView() {
   const next = normalizeView(state.nodeView, state.nodeGroups);
   if (next !== state.nodeView) {
@@ -1690,9 +1950,15 @@ function onNodeViewChange(event) {
 }
 
 function renderNodeViewControls() {
-  const options = viewOptions(state.nodeGroups);
-  const signature = `${state.nodeView}|${options
-    .map((option) => `${option.value}:${option.label}`)
+  const dirtyGroupId = getGroupEditorDirty() ? state.groupEditingId : null;
+  const options = viewOptions(state.nodeGroups).map((option) => {
+    if (dirtyGroupId && option.value === formatGroupView(dirtyGroupId)) {
+      return { ...option, label: `${option.label} (sin guardar)`, disabled: true };
+    }
+    return option;
+  });
+  const signature = `${state.nodeView}|${dirtyGroupId || ''}|${options
+    .map((option) => `${option.value}:${option.label}:${option.disabled ? 1 : 0}`)
     .join('|')}`;
   const changed = signature !== state.nodeViewSignature;
   for (const id of ['mapViewSelect', 'rumboViewSelect']) {
@@ -1706,6 +1972,7 @@ function renderNodeViewControls() {
         const node = document.createElement('option');
         node.value = option.value;
         node.textContent = option.label;
+        node.disabled = Boolean(option.disabled);
         select.append(node);
       }
     }
@@ -1769,7 +2036,7 @@ function renderGroupRow(item, group) {
   meta.className = 'group-meta';
   meta.textContent =
     group.nodeIds.length > 0
-      ? `${group.nodeIds.length} nodo${group.nodeIds.length === 1 ? '' : 's'} · ${group.nodeIds.map((id) => `LM-${id}`).join(' · ')}`
+      ? `${group.nodeIds.length} nodo${group.nodeIds.length === 1 ? '' : 's'} · ${group.nodeIds.map((id) => nodeLabel(id)).join(' · ')}`
       : 'Sin nodos';
   copy.append(title, meta);
   head.append(copy);
@@ -1798,6 +2065,10 @@ function renderGroupRow(item, group) {
 
 function renderGroupEditor(item, group, peers) {
   item.dataset.groupEditor = group.id;
+  const dirty = isGroupDraftDirty(group, {
+    name: state.groupDraftName,
+    nodeIds: [...state.groupDraftNodeIds],
+  });
   const nameLabel = document.createElement('label');
   nameLabel.className = 'field group-name-field';
   const nameText = document.createElement('span');
@@ -1809,8 +2080,23 @@ function renderGroupEditor(item, group, peers) {
   nameInput.value = state.groupDraftName;
   nameInput.addEventListener('input', () => {
     state.groupDraftName = nameInput.value;
+    updateGroupDirtyUi();
   });
   nameLabel.append(nameText, nameInput);
+
+  const dirtyBadge = document.createElement('span');
+  dirtyBadge.className = 'badge badge-warn group-dirty-badge';
+  dirtyBadge.dataset.groupDirtyBadge = '';
+  dirtyBadge.textContent = 'SIN GUARDAR';
+  dirtyBadge.hidden = !dirty;
+  const dirtyHint = document.createElement('p');
+  dirtyHint.className = 'group-dirty-hint';
+  dirtyHint.dataset.groupDirtyHint = '';
+  dirtyHint.textContent = 'Guardá para aplicar los cambios a la vista compartida.';
+  dirtyHint.hidden = !dirty;
+  const dirtyRow = document.createElement('div');
+  dirtyRow.className = 'group-dirty-row';
+  dirtyRow.append(dirtyBadge, dirtyHint);
 
   const members = new Set(group.nodeIds);
   const inRange = new Set();
@@ -1858,13 +2144,18 @@ function renderGroupEditor(item, group, peers) {
           state.groupDraftNodeIds.delete(id);
         }
         memberCount.textContent = String(state.groupDraftNodeIds.size);
+        updateGroupDirtyUi();
       });
       const copy = document.createElement('span');
       copy.className = 'group-member-copy';
       const title = document.createElement('strong');
-      title.textContent = `LM-${id}`;
+      title.textContent = nodeLabel(id);
       const subtitle = document.createElement('small');
-      subtitle.textContent = inRange.has(id) ? 'en alcance' : 'guardado';
+      const details = [inRange.has(id) ? 'en alcance' : 'guardado'];
+      if (nodeNameFor(state.nodeNames, id)) {
+        details.unshift(`LM-${id}`);
+      }
+      subtitle.textContent = details.join(' · ');
       copy.append(title, subtitle);
       option.append(checkbox, copy);
       memberBox.append(option);
@@ -1892,6 +2183,8 @@ function renderGroupEditor(item, group, peers) {
     state.groupDraftNodeIds.add(id);
     idInput.value = '';
     renderGroups(ble.snapshot(), { force: true });
+    updateGroupDirtyUi();
+    toast(`Nodo ${nodeLabel(id)} agregado. Guardá el grupo para aplicarlo.`);
   };
   addBtn.addEventListener('click', addManual);
   idInput.addEventListener('keydown', (event) => {
@@ -1907,7 +2200,9 @@ function renderGroupEditor(item, group, peers) {
   const saveBtn = document.createElement('button');
   saveBtn.type = 'button';
   saveBtn.className = 'btn btn-small btn-primary';
+  saveBtn.dataset.groupSave = '';
   saveBtn.textContent = 'Guardar';
+  saveBtn.disabled = !dirty;
   saveBtn.addEventListener('click', () => saveGroupEdit(group.id));
   const cancelBtn = document.createElement('button');
   cancelBtn.type = 'button';
@@ -1921,12 +2216,15 @@ function renderGroupEditor(item, group, peers) {
   deleteBtn.addEventListener('click', () => deleteGroupById(group.id));
   actions.append(saveBtn, cancelBtn, deleteBtn);
 
-  item.append(nameLabel, memberBox, manual, actions);
+  item.append(nameLabel, dirtyRow, memberBox, manual, actions);
 }
 
 function startGroupEdit(id) {
   const group = findGroup(state.nodeGroups, id);
   if (!group) {
+    return;
+  }
+  if (!confirmDiscardGroupDraft(`editar el grupo ${group.name}`)) {
     return;
   }
   state.groupEditingId = group.id;
@@ -1936,6 +2234,9 @@ function startGroupEdit(id) {
 }
 
 function cancelGroupEdit() {
+  if (!confirmDiscardGroupDraft('cancelar la edición')) {
+    return;
+  }
   state.groupEditingId = null;
   state.groupDraftName = '';
   state.groupDraftNodeIds = new Set();
@@ -1943,6 +2244,10 @@ function cancelGroupEdit() {
 }
 
 function saveGroupEdit(id) {
+  if (!getGroupEditorDirty()) {
+    toast('No hay cambios para guardar.');
+    return;
+  }
   try {
     state.nodeGroups = updateGroup(state.nodeGroups, id, {
       name: state.groupDraftName,
@@ -1982,6 +2287,9 @@ function deleteGroupById(id) {
 
 function createGroupFromInput() {
   const input = $('groupNameInput');
+  if (!confirmDiscardGroupDraft('crear otro grupo')) {
+    return;
+  }
   try {
     const before = new Set(state.nodeGroups.map((group) => group.id));
     state.nodeGroups = createGroup(state.nodeGroups, input.value, []);
@@ -2091,11 +2399,13 @@ function navOptionLabel(id, peers, origin) {
     if (!entry) {
       return 'SOS · sin datos';
     }
-    return `SOS ${entry.from} · ${formatCoords(entry)}${entry.canceled ? ' · cancelado' : ''}`;
+    return `SOS ${nodeLabel(entry.from)} · ${formatCoords(entry)}${entry.canceled ? ' · cancelado' : ''}`;
   }
   if (id.startsWith('track:')) {
     const entry = findTrackTargetEntry(id);
-    return entry ? `TRACK ${entry.peerId} · ${formatCoords(entry)}` : 'TRACK · sin datos';
+    return entry
+      ? `TRACK ${nodeLabel(entry.peerId)} · ${formatCoords(entry)}`
+      : 'TRACK · sin datos';
   }
   if (id.startsWith('mob:')) {
     const waypoint = state.mobWaypoint?.id === id ? state.mobWaypoint : null;
@@ -2106,7 +2416,7 @@ function navOptionLabel(id, peers, origin) {
     return t ? `Track · ${t.name}` : 'Track · sin datos';
   }
   const peer = peers.find((item) => item.id === id);
-  return peer ? peerOptionLabel(peer, origin) : `LM-${id} · sin datos`;
+  return peer ? peerOptionLabel(peer, origin) : `${nodeLabel(id)} · sin datos`;
 }
 
 function formatCoords(point) {
@@ -2126,7 +2436,11 @@ function formatFixAge(value) {
 }
 
 function peerOptionLabel(peer, origin) {
-  const parts = [peer.id ? `LM-${peer.id}` : 'LM', sourceName(peer.gpsSource)];
+  const parts = [nodeLabel(peer.id), sourceName(peer.gpsSource)];
+  const vessel = vesselNameFor(state.nodeNames, peer.id);
+  if (vessel) {
+    parts.push(vessel);
+  }
   const route = routeInfo(origin, peer, null);
   if (route.distanceText) {
     parts.push(route.distanceText, route.headingText);
@@ -2257,14 +2571,14 @@ function renderNavigation(snapshot) {
 
   empty.hidden = true;
   const label = target.isSos
-    ? `SOS ${target.from}`
+    ? `SOS ${nodeLabel(target.from)}`
     : target.isTrack
-      ? `TRACK ${target.from}`
+      ? `TRACK ${nodeLabel(target.from)}`
       : target.isWaypoint
         ? 'MOB'
         : target.isFileTrack
           ? `Track ${target.from}`
-          : `LM-${target.id}`;
+          : nodeLabel(target.id);
   $('navHint').textContent = !targetPosition
     ? `${label} · sin fix`
     : target.isSos
@@ -2296,7 +2610,7 @@ function renderNavigation(snapshot) {
   info.append(
     navRoute(`Tu celular → ${label}`, state.lastFix, targetPosition, state.heading, true),
     navRoute(
-      node ? `Nodo ${node.nodeId || 'LM'} → ${label}` : `Nodo → ${label}`,
+      node ? `Nodo ${nodeLabel(node.nodeId)} → ${label}` : `Nodo → ${label}`,
       nodePosition,
       targetPosition,
       null,
@@ -2421,7 +2735,7 @@ function renderMap(snapshot) {
       kind: 'sos',
       lat: sos.lat,
       lon: sos.lon,
-      label: `SOS ${sos.from} · ${formatCoords(sos)}`,
+      label: `SOS ${nodeLabel(sos.from)} · ${formatCoords(sos)}`,
     });
   };
   const addTrackPoint = (track) => {
@@ -2433,7 +2747,7 @@ function renderMap(snapshot) {
       kind: 'track',
       lat: track.lat,
       lon: track.lon,
-      label: `TRACK ${track.from} · ${formatCoords(track)}`,
+      label: `TRACK ${nodeLabel(track.from)} · ${formatCoords(track)}`,
     });
   };
 
@@ -2470,7 +2784,7 @@ function renderMap(snapshot) {
       kind: 'node',
       lat: status.lat,
       lon: status.lon,
-      label: `Nodo ${status.nodeId || 'LM'} · ${sourceName(status.gpsSource)}`,
+      label: `Nodo ${nodeLabelWithId(status.nodeId)} · ${sourceName(status.gpsSource)}`,
     });
   }
   if (target?.isSos) {
@@ -2540,14 +2854,14 @@ function renderMap(snapshot) {
   if (targetPosition) {
     hintParts.push(
       target.isSos
-        ? `objetivo SOS ${target.from}${target.confirmed ? ' confirmado' : ''}`
+        ? `objetivo SOS ${nodeLabel(target.from)}${target.confirmed ? ' confirmado' : ''}`
         : target.isTrack
-          ? `objetivo TRACK ${target.from}`
+          ? `objetivo TRACK ${nodeLabel(target.from)}`
           : target.isWaypoint
             ? 'objetivo MOB fijado'
             : target.isFileTrack
               ? `objetivo track ${target.from}`
-              : `objetivo LM-${target.id}`,
+              : `objetivo ${nodeLabel(target.id)}`,
     );
   }
   const activeView = parseView(state.nodeView);
@@ -2870,7 +3184,7 @@ function renderChatMeta() {
   $('targetRow').hidden = state.broadcast;
   $('targetHint').hidden = state.broadcast || peers.length > 0;
 
-  const signature = peers.join('|');
+  const signature = peers.map((id) => `${id}:${nodeLabelWithId(id)}`).join('|');
   if (signature !== state.peerSignature) {
     state.peerSignature = signature;
     const select = $('targetSelect');
@@ -2878,7 +3192,7 @@ function renderChatMeta() {
     for (const id of peers) {
       const option = document.createElement('option');
       option.value = id;
-      option.textContent = id;
+      option.textContent = nodeLabelWithId(id);
       select.append(option);
     }
   }
@@ -2984,8 +3298,8 @@ function renderMessages() {
     meta.className = 'msg-meta';
     const who = document.createElement('span');
     who.textContent = message.outgoing
-      ? `Para ${message.broadcast ? 'todos' : message.to}`
-      : `De ${message.from || 'peer'}`;
+      ? `Para ${message.broadcast ? 'todos' : nodeLabel(message.to)}`
+      : `De ${message.from ? nodeLabel(message.from) : 'peer'}`;
     const time = document.createElement('span');
     time.textContent = formatTime(message.sentAt);
     meta.append(who, time);
@@ -3045,7 +3359,7 @@ function renderMessages() {
         status.textContent = 'Falló';
       } else if (message.status === LM_CHAT_STATUS.pending) {
         status.classList.add('pending');
-        status.textContent = `Pendiente · nodo ${message.from || 'LM'}`;
+        status.textContent = `Pendiente · nodo ${message.from ? nodeLabel(message.from) : 'LM'}`;
       } else {
         status.textContent = message.broadcast ? 'Enviado (broadcast)' : 'Enviado';
       }
@@ -4139,7 +4453,7 @@ async function sendSos() {
 }
 
 function renderSosModal(entry) {
-  $('sosModalMeta').textContent = `De ${entry.from} · ${formatTime(entry.sentAt)}`;
+  $('sosModalMeta').textContent = `De ${nodeLabel(entry.from)} · ${formatTime(entry.sentAt)}`;
   $('sosModalText').textContent = entry.text;
   const parts = [formatCoords(entry)];
   if (Number.isFinite(entry.accuracy)) {
@@ -4208,7 +4522,7 @@ function handleSosCancelMessage(message, parsed) {
   renderNavigation(snapshot);
   renderMap(snapshot);
   renderTabs();
-  toast(`SOS cancelado por ${message.from || 'peer'}`);
+  toast(`SOS cancelado por ${message.from ? nodeLabel(message.from) : 'peer'}`);
 }
 
 async function respondToTrackRequest(message, parsed) {
@@ -4233,7 +4547,7 @@ async function respondToTrackRequest(message, parsed) {
   await queueText(formatTrackText('ACK', parsed.reqId, fix, route), {
     broadcast: false,
     target: message.from,
-    successMessage: `Confirmación de trackeo enviada a ${message.from}`,
+    successMessage: `Confirmación de trackeo enviada a ${nodeLabel(message.from)}`,
     offlineMessage: 'Confirmación guardada; se enviará al reconectar',
   });
 }
@@ -4361,10 +4675,10 @@ function openTrackStopModal(target) {
   $('trackStopText').textContent = isMob
     ? '¿Desea dejar de trackear el MOB?'
     : isSos
-      ? `Dejará de trackear el SOS de ${from}. El SOS seguirá en el listado y el historial.`
+      ? `Dejará de trackear el SOS de ${nodeLabel(from)}. El SOS seguirá en el listado y el historial.`
       : isFileTrack
         ? `Dejará de seguir el track "${from}". El track seguirá cargado.`
-        : `Dejará de trackear el seguimiento de ${from}.`;
+        : `Dejará de trackear el seguimiento de ${nodeLabel(from)}.`;
   openDialog('trackStopModal');
 }
 
@@ -4490,7 +4804,7 @@ function registerServiceWorker() {
     return;
   }
   navigator.serviceWorker
-    .register('./service-worker.js?v=33', { updateViaCache: 'none' })
+    .register('./service-worker.js?v=34', { updateViaCache: 'none' })
     .catch(() => {});
 }
 

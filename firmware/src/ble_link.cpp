@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "ble_protocol.h"
+#include "node_identity.h"
 #include "radio_link.h"
 
 namespace {
@@ -20,13 +21,17 @@ NimBLECharacteristic *g_peerTx = nullptr;
 NimBLECharacteristic *g_status = nullptr;
 NimBLECharacteristic *g_textRx = nullptr;
 NimBLECharacteristic *g_textTx = nullptr;
+NimBLECharacteristic *g_nameRx = nullptr;
+NimBLECharacteristic *g_nameTx = nullptr;
 bool g_bleReady = false;
 volatile bool g_connected = false;
 volatile bool g_peerSubscribed = false;
 volatile bool g_statusSubscribed = false;
 volatile bool g_textSubscribed = false;
+volatile bool g_nameSubscribed = false;
 uint32_t g_lastStatusAt = 0;
 uint32_t g_lastPeerAt = 0;
+uint32_t g_lastNameAt = 0;
 
 void buildStatus(BleStatusPacket &status) {
   memset(&status, 0, sizeof(status));
@@ -133,6 +138,45 @@ void notifyRadioAck(const RadioTextAck &ack) {
   g_textTx->notify();
 }
 
+void notifyName(const RadioNameEntry &entry) {
+  if (g_nameTx == nullptr || !g_nameSubscribed) {
+    return;
+  }
+
+  BleNamePacket packet;
+  memset(&packet, 0, sizeof(packet));
+  packet.magic = LM_BLE_MAGIC;
+  packet.version = LM_BLE_VERSION;
+  packet.type = LM_BLE_TYPE_NAME;
+  packet.entry = entry;
+
+  g_nameTx->setValue(reinterpret_cast<const uint8_t *>(&packet),
+                     sizeof(packet));
+  g_nameTx->notify();
+}
+
+void notifyNameEntries() {
+  RadioNameEntry entries[LM_NODE_MAX + 1];
+  size_t count = 0;
+
+  RadioNameEntry &own = entries[count++];
+  memset(&own, 0, sizeof(own));
+  strncpy(own.id, radioNodeId(), sizeof(own.id) - 1);
+  strncpy(own.nodeName, nodeIdentityNodeName(), sizeof(own.nodeName) - 1);
+  strncpy(own.vesselName, nodeIdentityVesselName(),
+          sizeof(own.vesselName) - 1);
+
+  RadioNameEntry peers[LM_NODE_MAX];
+  const size_t peerCount = radioCopyPeerNames(peers, LM_NODE_MAX);
+  for (size_t i = 0; i < peerCount && count < LM_NODE_MAX + 1; i++) {
+    entries[count++] = peers[i];
+  }
+
+  for (size_t i = 0; i < count; i++) {
+    notifyName(entries[i]);
+  }
+}
+
 void updateStatusValue() {
   if (g_status == nullptr) {
     return;
@@ -148,6 +192,7 @@ class ServerCallbacks : public NimBLEServerCallbacks {
     g_connected = true;
     g_lastStatusAt = millis() - LM_BLE_STATUS_INTERVAL_MS;
     g_lastPeerAt = millis() - LM_BLE_PEER_INTERVAL_MS;
+    g_lastNameAt = millis() - LM_BLE_NAME_INTERVAL_MS;
     Serial.printf("[ble] central connected: %s\n",
                   connInfo.toString().c_str());
   }
@@ -157,6 +202,7 @@ class ServerCallbacks : public NimBLEServerCallbacks {
     g_peerSubscribed = false;
     g_statusSubscribed = false;
     g_textSubscribed = false;
+    g_nameSubscribed = false;
     Serial.printf("[ble] central disconnected reason=%d\n", reason);
     NimBLEDevice::startAdvertising();
   }
@@ -231,6 +277,40 @@ class TextTxCallbacks : public NimBLECharacteristicCallbacks {
   }
 };
 
+class NameRxCallbacks : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic *characteristic,
+               NimBLEConnInfo &) override {
+    const NimBLEAttValue value = characteristic->getValue();
+    if (value.length() < sizeof(BleNameConfigPacket)) {
+      return;
+    }
+
+    BleNameConfigPacket packet;
+    memcpy(&packet, value.data(), sizeof(packet));
+    packet.nodeName[LM_NODE_NAME_MAX] = '\0';
+    packet.vesselName[LM_VESSEL_NAME_MAX] = '\0';
+    if (packet.magic != LM_BLE_MAGIC || packet.version != LM_BLE_VERSION ||
+        packet.type != LM_BLE_TYPE_NAME_CONFIG) {
+      return;
+    }
+
+    if (nodeIdentitySetNames(packet.nodeName, packet.vesselName)) {
+      radioRequestNameBroadcast();
+      g_lastNameAt = millis() - LM_BLE_NAME_INTERVAL_MS;
+    }
+  }
+};
+
+class NameTxCallbacks : public NimBLECharacteristicCallbacks {
+  void onSubscribe(NimBLECharacteristic *, NimBLEConnInfo &,
+                   uint16_t subValue) override {
+    g_nameSubscribed = subValue != 0;
+    if (g_nameSubscribed) {
+      g_lastNameAt = millis() - LM_BLE_NAME_INTERVAL_MS;
+    }
+  }
+};
+
 class PeerCallbacks : public NimBLECharacteristicCallbacks {
   void onSubscribe(NimBLECharacteristic *, NimBLEConnInfo &,
                    uint16_t subValue) override {
@@ -298,6 +378,15 @@ void bleBegin() {
                                            NIMBLE_PROPERTY::NOTIFY);
   g_textTx->setCallbacks(new TextTxCallbacks());
 
+  g_nameRx = service->createCharacteristic(
+      LM_BLE_NAME_RX_UUID,
+      NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
+  g_nameRx->setCallbacks(new NameRxCallbacks());
+
+  g_nameTx = service->createCharacteristic(LM_BLE_NAME_TX_UUID,
+                                           NIMBLE_PROPERTY::NOTIFY);
+  g_nameTx->setCallbacks(new NameTxCallbacks());
+
   NimBLEAdvertising *advertising = NimBLEDevice::getAdvertising();
   advertising->addServiceUUID(service->getUUID());
   advertising->setName(deviceName);
@@ -307,6 +396,7 @@ void bleBegin() {
   const uint32_t now = millis();
   g_lastStatusAt = now - LM_BLE_STATUS_INTERVAL_MS;
   g_lastPeerAt = now - LM_BLE_PEER_INTERVAL_MS;
+  g_lastNameAt = now - LM_BLE_NAME_INTERVAL_MS;
   g_bleReady = true;
 
   Serial.printf("[ble] advertising name=%s mtu=%d\n", deviceName, LM_BLE_MTU);
@@ -334,6 +424,13 @@ void bleLoop() {
       g_peerTx->setValue(reinterpret_cast<const uint8_t *>(&snapshot),
                          sizeof(snapshot));
       g_peerTx->notify();
+    }
+  }
+
+  if ((uint32_t)(now - g_lastNameAt) >= LM_BLE_NAME_INTERVAL_MS) {
+    g_lastNameAt = now;
+    if (g_nameSubscribed) {
+      notifyNameEntries();
     }
   }
 

@@ -116,6 +116,21 @@ export function createGroup(groups, name, nodeIds = [], options = {}) {
   return [...list, group];
 }
 
+export function isGroupDraftDirty(group, draft = {}) {
+  const saved = normalizeGroup(group);
+  if (!saved) {
+    return false;
+  }
+  const name = normalizeGroupName(draft.name);
+  const nodeIds = normalizeNodeIds(draft.nodeIds).sort();
+  const savedIds = saved.nodeIds.slice().sort();
+  return (
+    name !== saved.name ||
+    nodeIds.length !== savedIds.length ||
+    nodeIds.some((id, index) => id !== savedIds[index])
+  );
+}
+
 export function updateGroup(groups, id, patch = {}, options = {}) {
   const list = normalizeGroups(groups);
   const target = String(id ?? '').trim();

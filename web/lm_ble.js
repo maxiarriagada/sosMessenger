@@ -1,4 +1,5 @@
 import {
+  decodeNamePacket,
   decodePeerSnapshot,
   decodeStatus,
   decodeText,
@@ -12,9 +13,18 @@ export const LM_BLE_UUIDS = Object.freeze({
   status: '4c4d0004-9a1b-4c6d-8e2f-1a2b3c4d5e6f',
   textRx: '4c4d0005-9a1b-4c6d-8e2f-1a2b3c4d5e6f',
   textTx: '4c4d0006-9a1b-4c6d-8e2f-1a2b3c4d5e6f',
+  nameRx: '4c4d0007-9a1b-4c6d-8e2f-1a2b3c4d5e6f',
+  nameTx: '4c4d0008-9a1b-4c6d-8e2f-1a2b3c4d5e6f',
 });
 
 const RECONNECT_DELAYS = [2, 5, 10, 20, 30];
+
+function normalizeNodeId(value) {
+  return String(value ?? '')
+    .trim()
+    .replace(/^LM-/i, '')
+    .toUpperCase();
+}
 
 function errorText(error) {
   if (!error) {
@@ -86,6 +96,14 @@ async function writeCharacteristic(characteristic, bytes, preferWithoutResponse)
   throw new Error('La característica BLE no permite escritura');
 }
 
+async function getOptionalCharacteristic(service, uuid) {
+  try {
+    return await service.getCharacteristic(uuid);
+  } catch (_) {
+    return null;
+  }
+}
+
 export class LmBle extends EventTarget {
   constructor() {
     super();
@@ -94,9 +112,9 @@ export class LmBle extends EventTarget {
     this.chars = null;
     this.status = null;
     this.peers = [];
+    this.names = new Map();
     this.hubUptimeS = 0;
     this.lastStatusAt = null;
-    this.lastPeersAt = null;
     this.lastPeersAt = null;
     this.lastEvent = null;
     this.error = null;
@@ -111,6 +129,7 @@ export class LmBle extends EventTarget {
     this.valueHandlers = null;
     this.gpsWriteInFlight = false;
     this.textWriteInFlight = false;
+    this.nameWriteInFlight = false;
   }
 
   get supported() {
@@ -137,6 +156,18 @@ export class LmBle extends EventTarget {
     return Boolean(this.chars?.gpsRx);
   }
 
+  get nameReady() {
+    return Boolean(this.chars?.nameRx);
+  }
+
+  getName(id) {
+    return this.names.get(normalizeNodeId(id)) || null;
+  }
+
+  nameFor(id) {
+    return this.getName(id)?.nodeName || '';
+  }
+
   emit(type, detail) {
     this.dispatchEvent(new CustomEvent(type, { detail }));
   }
@@ -151,6 +182,7 @@ export class LmBle extends EventTarget {
       deviceId: this.deviceId,
       status: this.status,
       peers: this.peers,
+      names: Array.from(this.names.values()),
       hubUptimeS: this.hubUptimeS,
       lastStatusAt: this.lastStatusAt,
       lastPeersAt: this.lastPeersAt,
@@ -158,6 +190,7 @@ export class LmBle extends EventTarget {
       error: this.error,
       textReady: this.textReady,
       gpsReady: this.gpsReady,
+      nameReady: this.nameReady,
     };
   }
 
@@ -240,14 +273,20 @@ export class LmBle extends EventTarget {
       const status = await service.getCharacteristic(LM_BLE_UUIDS.status);
       const textRx = await service.getCharacteristic(LM_BLE_UUIDS.textRx);
       const textTx = await service.getCharacteristic(LM_BLE_UUIDS.textTx);
+      const nameRx = await getOptionalCharacteristic(service, LM_BLE_UUIDS.nameRx);
+      const nameTx = await getOptionalCharacteristic(service, LM_BLE_UUIDS.nameTx);
 
-      this.chars = { gpsRx, peerTx, status, textRx, textTx };
+      this.chars = { gpsRx, peerTx, status, textRx, textTx, nameRx, nameTx };
       this.attachValueHandlers();
-      await Promise.all([
+      const notifications = [
         status.startNotifications(),
         peerTx.startNotifications(),
         textTx.startNotifications(),
-      ]);
+      ];
+      if (nameTx?.startNotifications) {
+        notifications.push(nameTx.startNotifications());
+      }
+      await Promise.all(notifications);
       const initial = await status.readValue();
       this.handleStatus(initial);
 
@@ -296,6 +335,7 @@ export class LmBle extends EventTarget {
       status: (event) => this.handleStatus(event.target.value),
       peers: (event) => this.handlePeers(event.target.value),
       text: (event) => this.handleTextValue(event.target.value),
+      name: (event) => this.handleName(event.target.value),
     };
     this.chars.status.addEventListener(
       'characteristicvaluechanged',
@@ -309,6 +349,12 @@ export class LmBle extends EventTarget {
       'characteristicvaluechanged',
       this.valueHandlers.text,
     );
+    if (this.chars.nameTx?.addEventListener) {
+      this.chars.nameTx.addEventListener(
+        'characteristicvaluechanged',
+        this.valueHandlers.name,
+      );
+    }
   }
 
   cleanupChars() {
@@ -325,6 +371,12 @@ export class LmBle extends EventTarget {
         'characteristicvaluechanged',
         this.valueHandlers.text,
       );
+      if (this.chars.nameTx?.removeEventListener) {
+        this.chars.nameTx.removeEventListener(
+          'characteristicvaluechanged',
+          this.valueHandlers.name,
+        );
+      }
     }
     this.valueHandlers = null;
     this.chars = null;
@@ -353,6 +405,35 @@ export class LmBle extends EventTarget {
     this.emitState();
   }
 
+  handleName(value) {
+    const bytes = valueToBytes(value);
+    const parsed = decodeNamePacket(bytes);
+    if (!parsed) {
+      return;
+    }
+    const id = normalizeNodeId(parsed.id);
+    if (!id) {
+      return;
+    }
+    const existing = this.names.get(id);
+    if (
+      existing &&
+      existing.nodeName === parsed.nodeName &&
+      existing.vesselName === parsed.vesselName
+    ) {
+      return;
+    }
+    const entry = {
+      id,
+      nodeName: parsed.nodeName,
+      vesselName: parsed.vesselName,
+      updatedAt: Date.now(),
+    };
+    this.names.set(entry.id, entry);
+    this.emit('name', entry);
+    this.emitState();
+  }
+
   handleTextValue(value) {
     const bytes = valueToBytes(value);
     const text = decodeText(bytes);
@@ -377,6 +458,7 @@ export class LmBle extends EventTarget {
     this.server = null;
     this.status = null;
     this.peers = [];
+    this.names.clear();
     this.hubUptimeS = 0;
     this.lastStatusAt = null;
     this.lastPeersAt = null;
@@ -432,6 +514,7 @@ export class LmBle extends EventTarget {
     this.connecting = false;
     this.status = null;
     this.peers = [];
+    this.names.clear();
     this.hubUptimeS = 0;
     this.lastStatusAt = null;
     this.lastPeersAt = null;
@@ -477,6 +560,24 @@ export class LmBle extends EventTarget {
       return false;
     } finally {
       this.textWriteInFlight = false;
+    }
+  }
+
+  async writeNames(bytes) {
+    if (!this.connected || !this.chars?.nameRx || this.nameWriteInFlight) {
+      return false;
+    }
+    this.nameWriteInFlight = true;
+    try {
+      await writeCharacteristic(this.chars.nameRx, bytes, false);
+      this.error = null;
+      return true;
+    } catch (error) {
+      this.error = `Envío de nombres: ${errorText(error)}`;
+      this.emitState();
+      return false;
+    } finally {
+      this.nameWriteInFlight = false;
     }
   }
 

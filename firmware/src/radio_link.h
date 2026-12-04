@@ -15,6 +15,8 @@ bool radioSetPhoneFix(double lat, double lon, float accuracy, int32_t altitudeM,
 void radioClearPhoneFix();
 void radioFillNodeMessage(RadioNodeMessage &msg);
 size_t radioCopyPeers(RadioPeerEntry *out, size_t maxCount);
+void radioRequestNameBroadcast();
+size_t radioCopyPeerNames(RadioNameEntry *out, size_t maxCount);
 bool radioSendText(const char *to, const char *text, size_t textLen,
                    uint32_t msgId, uint32_t sentAt, bool broadcast);
 size_t radioCopyIncomingText(RadioTextMessage *out, size_t maxCount);

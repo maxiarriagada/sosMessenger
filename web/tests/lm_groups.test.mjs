@@ -8,6 +8,7 @@ import {
   filterPeersByView,
   findGroup,
   formatGroupView,
+  isGroupDraftDirty,
   migrateLegacyView,
   normalizeGroupName,
   normalizeGroups,
@@ -127,4 +128,15 @@ test('filterPeersByView filters target, group and all', () => {
   );
   assert.deepEqual(filterPeersByView(peers, VIEW_TARGET, groups, null), []);
   assert.deepEqual(filterPeersByView(peers, 'group:missing', groups), []);
+});
+
+test('isGroupDraftDirty detects name and node changes', () => {
+  const groups = createGroup([], 'Alfa', ['A', 'B'], { id: 'grp_a' });
+  const group = groups[0];
+  assert.equal(isGroupDraftDirty(group, { name: 'Alfa', nodeIds: ['B', 'A'] }), false);
+  assert.equal(isGroupDraftDirty(group, { name: ' Alfa ', nodeIds: ['lm-a', 'B'] }), false);
+  assert.equal(isGroupDraftDirty(group, { name: 'Bravo', nodeIds: ['A', 'B'] }), true);
+  assert.equal(isGroupDraftDirty(group, { name: 'Alfa', nodeIds: ['A'] }), true);
+  assert.equal(isGroupDraftDirty(group, { name: 'Alfa', nodeIds: ['A', 'B', 'C'] }), true);
+  assert.equal(isGroupDraftDirty(null, { name: 'Alfa', nodeIds: [] }), false);
 });
