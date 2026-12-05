@@ -1,4 +1,5 @@
-export const NODE_GROUPS_KEY = 'lm_node_groups_v1';
+export const NODE_GROUPS_KEY = 'lm_node_groups_v2';
+export const LEGACY_NODE_GROUPS_KEY = 'lm_node_groups_v1';
 export const NODE_VIEW_KEY = 'lm_node_view_v1';
 export const LEGACY_SHOW_ALL_KEY = 'lm_show_all_nodes_v1';
 export const VIEW_TARGET = 'target';
@@ -6,6 +7,10 @@ export const VIEW_ALL = 'all';
 export const GROUP_VIEW_PREFIX = 'group:';
 export const MAX_GROUP_NAME = 40;
 export const MAX_NODE_ID = 16;
+export const MAX_GROUP_MEMBERS = 8;
+export const MEMBER_INVITED = 'invited';
+export const MEMBER_ACCEPTED = 'accepted';
+export const MEMBER_REJECTED = 'rejected';
 
 export function normalizeNodeId(value) {
   const raw = String(value ?? '').trim().toUpperCase();
@@ -37,6 +42,42 @@ export function normalizeGroupName(value) {
     .slice(0, MAX_GROUP_NAME);
 }
 
+function normalizeMember(raw, fallbackStatus = MEMBER_ACCEPTED) {
+  if (typeof raw === 'string') {
+    const nodeId = normalizeNodeId(raw);
+    return nodeId
+      ? {
+          nodeId,
+          status: fallbackStatus,
+          invitedBy: '',
+          invitedAt: '',
+          respondedAt: null,
+          updatedAt: '',
+        }
+      : null;
+  }
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  const nodeId = normalizeNodeId(raw.nodeId ?? raw.id);
+  if (!nodeId) {
+    return null;
+  }
+  const status = [MEMBER_INVITED, MEMBER_ACCEPTED, MEMBER_REJECTED].includes(
+    raw.status,
+  )
+    ? raw.status
+    : fallbackStatus;
+  return {
+    nodeId,
+    status,
+    invitedBy: raw.invitedBy ? normalizeNodeId(raw.invitedBy) : '',
+    invitedAt: raw.invitedAt ? String(raw.invitedAt) : '',
+    respondedAt: raw.respondedAt ? String(raw.respondedAt) : null,
+    updatedAt: raw.updatedAt ? String(raw.updatedAt) : '',
+  };
+}
+
 export function normalizeGroup(raw) {
   if (!raw || typeof raw !== 'object') {
     return null;
@@ -46,23 +87,45 @@ export function normalizeGroup(raw) {
   if (!id || !name) {
     return null;
   }
+  const sourceMembers = Array.isArray(raw.members)
+    ? raw.members
+    : normalizeNodeIds(raw.nodeIds).map((nodeId) => ({
+        nodeId,
+        status: MEMBER_ACCEPTED,
+      }));
+  const members = [];
+  const seen = new Set();
+  for (const value of sourceMembers) {
+    const member = normalizeMember(value);
+    if (member && !seen.has(member.nodeId)) {
+      seen.add(member.nodeId);
+      members.push(member);
+    }
+  }
   const createdAt = raw.createdAt ? String(raw.createdAt) : '';
   return {
     id,
     name,
-    nodeIds: normalizeNodeIds(raw.nodeIds),
+    ownerNodeId: normalizeNodeId(raw.ownerNodeId),
     createdAt,
     updatedAt: raw.updatedAt ? String(raw.updatedAt) : createdAt,
+    deletedAt: raw.deletedAt ? String(raw.deletedAt) : null,
+    members,
+    nodeIds: members.map((member) => member.nodeId),
   };
 }
 
-export function normalizeGroups(raw) {
+export function normalizeGroups(raw, options = {}) {
   const source = Array.isArray(raw) ? raw : [];
   const result = [];
   const seen = new Set();
   for (const value of source) {
     const group = normalizeGroup(value);
-    if (group && !seen.has(group.id)) {
+    if (
+      group &&
+      !seen.has(group.id) &&
+      (options.includeDeleted || !group.deletedAt)
+    ) {
       seen.add(group.id);
       result.push(group);
     }
@@ -70,7 +133,7 @@ export function normalizeGroups(raw) {
   return result;
 }
 
-function makeGroupId() {
+export function makeGroupId() {
   if (globalThis.crypto?.randomUUID) {
     return `grp_${globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
   }
@@ -89,6 +152,39 @@ export function findGroup(groups, id) {
   return normalizeGroups(groups).find((group) => group.id === target) || null;
 }
 
+export function groupMember(group, nodeId) {
+  const target = normalizeNodeId(nodeId);
+  if (!target) {
+    return null;
+  }
+  return (
+    normalizeGroup(group)?.members.find((member) => member.nodeId === target) ||
+    null
+  );
+}
+
+export function groupMemberStatus(group, nodeId) {
+  return groupMember(group, nodeId)?.status || '';
+}
+
+export function canEditGroup(group, ownNodeId, isSuperAdmin = false) {
+  const normalized = normalizeGroup(group);
+  if (!normalized) {
+    return false;
+  }
+  return (
+    Boolean(isSuperAdmin) ||
+    (Boolean(ownNodeId) && normalized.ownerNodeId === normalizeNodeId(ownNodeId))
+  );
+}
+
+export function canInviteToGroup(group, ownNodeId, isSuperAdmin = false) {
+  return (
+    canEditGroup(group, ownNodeId, isSuperAdmin) ||
+    groupMemberStatus(group, ownNodeId) === MEMBER_ACCEPTED
+  );
+}
+
 export function createGroup(groups, name, nodeIds = [], options = {}) {
   const list = normalizeGroups(groups);
   const groupName = normalizeGroupName(name);
@@ -103,10 +199,20 @@ export function createGroup(groups, name, nodeIds = [], options = {}) {
   while (!id || list.some((group) => group.id === id)) {
     id = makeGroupId();
   }
+  const ownerNodeId = normalizeNodeId(options.ownerNodeId);
+  const members = normalizeNodeIds(nodeIds).map((nodeId) => ({
+    nodeId,
+    status: MEMBER_ACCEPTED,
+    invitedBy: ownerNodeId,
+    invitedAt: now,
+    respondedAt: now,
+    updatedAt: now,
+  }));
   const group = normalizeGroup({
     id,
     name: groupName,
-    nodeIds,
+    ownerNodeId,
+    members,
     createdAt: now,
     updatedAt: now,
   });
@@ -139,7 +245,8 @@ export function updateGroup(groups, id, patch = {}, options = {}) {
     throw new Error('El grupo no existe.');
   }
   const current = list[index];
-  const name = patch.name === undefined ? current.name : normalizeGroupName(patch.name);
+  const name =
+    patch.name === undefined ? current.name : normalizeGroupName(patch.name);
   if (!name) {
     throw new Error('El nombre del grupo es obligatorio.');
   }
@@ -151,12 +258,31 @@ export function updateGroup(groups, id, patch = {}, options = {}) {
     throw new Error('Ya existe un grupo con ese nombre.');
   }
   const nodeIds =
-    patch.nodeIds === undefined ? current.nodeIds : normalizeNodeIds(patch.nodeIds);
+    patch.nodeIds === undefined
+      ? current.nodeIds
+      : normalizeNodeIds(patch.nodeIds);
+  const now = options.now || new Date().toISOString();
+  const existing = new Map(current.members.map((member) => [member.nodeId, member]));
+  const members = nodeIds.map((nodeId) => {
+    const member = existing.get(nodeId);
+    if (member) {
+      return member;
+    }
+    return {
+      nodeId,
+      status: MEMBER_ACCEPTED,
+      invitedBy: current.ownerNodeId,
+      invitedAt: now,
+      respondedAt: now,
+      updatedAt: now,
+    };
+  });
   const updated = normalizeGroup({
     ...current,
     name,
+    members,
     nodeIds,
-    updatedAt: options.now || new Date().toISOString(),
+    updatedAt: now,
   });
   if (!updated) {
     throw new Error('No se pudo actualizar el grupo.');
@@ -235,7 +361,9 @@ export function filterPeersByView(peers, view, groups = [], navTarget = null) {
   const parsed = parseView(normalizeView(view, groups));
   if (parsed.kind === 'target') {
     const target = normalizeNodeId(navTarget);
-    return target ? list.filter((peer) => normalizeNodeId(peer.id) === target) : [];
+    return target
+      ? list.filter((peer) => normalizeNodeId(peer.id) === target)
+      : [];
   }
   if (parsed.kind === 'group') {
     const group = findGroup(groups, parsed.groupId);

@@ -1,0 +1,23 @@
+{
+  "name": "lora-messenger-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "admin": "node scripts/lm-admin.js",
+    "test": "node --test test"
+  },
+  "dependencies": {
+    "@fastify/cors": "^10.1.0",
+    "@fastify/rate-limit": "^10.3.0",
+    "fastify": "^5.6.0",
+    "sql.js": "^1.13.0"
+  },
+  "overrides": {
+    "cookie": "0.7.2"
+  }
+}

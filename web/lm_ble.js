@@ -1,9 +1,11 @@
 import {
+  decodeCloudStatus,
   decodeNamePacket,
   decodePeerSnapshot,
   decodeStatus,
   decodeText,
   decodeTextAck,
+  encodeCloudConfigChunks,
 } from './lm_packets.js';
 
 export const LM_BLE_UUIDS = Object.freeze({
@@ -15,6 +17,8 @@ export const LM_BLE_UUIDS = Object.freeze({
   textTx: '4c4d0006-9a1b-4c6d-8e2f-1a2b3c4d5e6f',
   nameRx: '4c4d0007-9a1b-4c6d-8e2f-1a2b3c4d5e6f',
   nameTx: '4c4d0008-9a1b-4c6d-8e2f-1a2b3c4d5e6f',
+  cloudConfigRx: '4c4d0009-9a1b-4c6d-8e2f-1a2b3c4d5e6f',
+  cloudStatus: '4c4d000a-9a1b-4c6d-8e2f-1a2b3c4d5e6f',
 });
 
 const RECONNECT_DELAYS = [2, 5, 10, 20, 30];
@@ -111,10 +115,12 @@ export class LmBle extends EventTarget {
     this.server = null;
     this.chars = null;
     this.status = null;
+    this.cloudStatus = null;
     this.peers = [];
     this.names = new Map();
     this.hubUptimeS = 0;
     this.lastStatusAt = null;
+    this.lastCloudAt = null;
     this.lastPeersAt = null;
     this.lastEvent = null;
     this.error = null;
@@ -130,6 +136,7 @@ export class LmBle extends EventTarget {
     this.gpsWriteInFlight = false;
     this.textWriteInFlight = false;
     this.nameWriteInFlight = false;
+    this.cloudWriteInFlight = false;
   }
 
   get supported() {
@@ -160,6 +167,14 @@ export class LmBle extends EventTarget {
     return Boolean(this.chars?.nameRx);
   }
 
+  get cloudReady() {
+    return Boolean(this.chars?.cloudConfigRx);
+  }
+
+  get cloudStatusReady() {
+    return Boolean(this.chars?.cloudStatus);
+  }
+
   getName(id) {
     return this.names.get(normalizeNodeId(id)) || null;
   }
@@ -181,16 +196,20 @@ export class LmBle extends EventTarget {
       deviceName: this.deviceName,
       deviceId: this.deviceId,
       status: this.status,
+      cloudStatus: this.cloudStatus,
       peers: this.peers,
       names: Array.from(this.names.values()),
       hubUptimeS: this.hubUptimeS,
       lastStatusAt: this.lastStatusAt,
+      lastCloudAt: this.lastCloudAt,
       lastPeersAt: this.lastPeersAt,
       lastEvent: this.lastEvent,
       error: this.error,
       textReady: this.textReady,
       gpsReady: this.gpsReady,
       nameReady: this.nameReady,
+      cloudReady: this.cloudReady,
+      cloudStatusReady: this.cloudStatusReady,
     };
   }
 
@@ -275,8 +294,26 @@ export class LmBle extends EventTarget {
       const textTx = await service.getCharacteristic(LM_BLE_UUIDS.textTx);
       const nameRx = await getOptionalCharacteristic(service, LM_BLE_UUIDS.nameRx);
       const nameTx = await getOptionalCharacteristic(service, LM_BLE_UUIDS.nameTx);
+      const cloudConfigRx = await getOptionalCharacteristic(
+        service,
+        LM_BLE_UUIDS.cloudConfigRx,
+      );
+      const cloudStatus = await getOptionalCharacteristic(
+        service,
+        LM_BLE_UUIDS.cloudStatus,
+      );
 
-      this.chars = { gpsRx, peerTx, status, textRx, textTx, nameRx, nameTx };
+      this.chars = {
+        gpsRx,
+        peerTx,
+        status,
+        textRx,
+        textTx,
+        nameRx,
+        nameTx,
+        cloudConfigRx,
+        cloudStatus,
+      };
       this.attachValueHandlers();
       const notifications = [
         status.startNotifications(),
@@ -286,9 +323,15 @@ export class LmBle extends EventTarget {
       if (nameTx?.startNotifications) {
         notifications.push(nameTx.startNotifications());
       }
+      if (cloudStatus?.startNotifications) {
+        notifications.push(cloudStatus.startNotifications());
+      }
       await Promise.all(notifications);
       const initial = await status.readValue();
       this.handleStatus(initial);
+      if (cloudStatus?.readValue) {
+        this.handleCloudStatus(await cloudStatus.readValue());
+      }
 
       this.connected = true;
       this.connecting = false;
@@ -336,6 +379,7 @@ export class LmBle extends EventTarget {
       peers: (event) => this.handlePeers(event.target.value),
       text: (event) => this.handleTextValue(event.target.value),
       name: (event) => this.handleName(event.target.value),
+      cloud: (event) => this.handleCloudStatus(event.target.value),
     };
     this.chars.status.addEventListener(
       'characteristicvaluechanged',
@@ -353,6 +397,12 @@ export class LmBle extends EventTarget {
       this.chars.nameTx.addEventListener(
         'characteristicvaluechanged',
         this.valueHandlers.name,
+      );
+    }
+    if (this.chars.cloudStatus?.addEventListener) {
+      this.chars.cloudStatus.addEventListener(
+        'characteristicvaluechanged',
+        this.valueHandlers.cloud,
       );
     }
   }
@@ -377,6 +427,12 @@ export class LmBle extends EventTarget {
           this.valueHandlers.name,
         );
       }
+      if (this.chars.cloudStatus?.removeEventListener) {
+        this.chars.cloudStatus.removeEventListener(
+          'characteristicvaluechanged',
+          this.valueHandlers.cloud,
+        );
+      }
     }
     this.valueHandlers = null;
     this.chars = null;
@@ -390,6 +446,17 @@ export class LmBle extends EventTarget {
     }
     this.status = parsed;
     this.lastStatusAt = Date.now();
+    this.emitState();
+  }
+
+  handleCloudStatus(value) {
+    const bytes = valueToBytes(value);
+    const parsed = decodeCloudStatus(bytes);
+    if (!parsed) {
+      return;
+    }
+    this.cloudStatus = parsed;
+    this.lastCloudAt = Date.now();
     this.emitState();
   }
 
@@ -457,10 +524,12 @@ export class LmBle extends EventTarget {
     this.cleanupChars();
     this.server = null;
     this.status = null;
+    this.cloudStatus = null;
     this.peers = [];
     this.names.clear();
     this.hubUptimeS = 0;
     this.lastStatusAt = null;
+    this.lastCloudAt = null;
     this.lastPeersAt = null;
     if (this.manualDisconnect) {
       this.lastEvent = 'Desconectado';
@@ -513,10 +582,12 @@ export class LmBle extends EventTarget {
     this.connected = false;
     this.connecting = false;
     this.status = null;
+    this.cloudStatus = null;
     this.peers = [];
     this.names.clear();
     this.hubUptimeS = 0;
     this.lastStatusAt = null;
+    this.lastCloudAt = null;
     this.lastPeersAt = null;
     this.error = null;
     this.lastEvent = 'Desconectado';
@@ -578,6 +649,35 @@ export class LmBle extends EventTarget {
       return false;
     } finally {
       this.nameWriteInFlight = false;
+    }
+  }
+
+  async writeCloudConfig(config, transferId) {
+    if (!this.connected || !this.chars?.cloudConfigRx) {
+      return false;
+    }
+    if (this.cloudWriteInFlight) {
+      return false;
+    }
+
+    this.cloudWriteInFlight = true;
+    try {
+      const chunks = encodeCloudConfigChunks(config, transferId);
+      for (const chunk of chunks) {
+        await writeCharacteristic(this.chars.cloudConfigRx, chunk, false);
+      }
+      this.error = null;
+      this.lastEvent = `Configuración enviada (${chunks.length} fragmento${
+        chunks.length === 1 ? '' : 's'
+      })`;
+      this.emitState();
+      return true;
+    } catch (error) {
+      this.error = `Envío de configuración: ${errorText(error)}`;
+      this.emitState();
+      return false;
+    } finally {
+      this.cloudWriteInFlight = false;
     }
   }
 

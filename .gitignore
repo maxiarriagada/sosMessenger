@@ -8,6 +8,8 @@ webapp/dist/
 
 # Local secrets
 secrets.h
+server/.env
+server/data/
 tools/certs-private/
 firmware/data/certs/
 mobile/ios/Flutter/ephemeral/

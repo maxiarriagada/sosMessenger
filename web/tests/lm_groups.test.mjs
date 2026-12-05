@@ -4,10 +4,13 @@ import {
   GROUP_VIEW_PREFIX,
   VIEW_ALL,
   VIEW_TARGET,
+  canEditGroup,
+  canInviteToGroup,
   createGroup,
   filterPeersByView,
   findGroup,
   formatGroupView,
+  groupMemberStatus,
   isGroupDraftDirty,
   migrateLegacyView,
   normalizeGroupName,
@@ -139,4 +142,39 @@ test('isGroupDraftDirty detects name and node changes', () => {
   assert.equal(isGroupDraftDirty(group, { name: 'Alfa', nodeIds: ['A'] }), true);
   assert.equal(isGroupDraftDirty(group, { name: 'Alfa', nodeIds: ['A', 'B', 'C'] }), true);
   assert.equal(isGroupDraftDirty(null, { name: 'Alfa', nodeIds: [] }), false);
+});
+
+test('v2 groups keep members and permissions', () => {
+  const group = normalizeGroups([
+    {
+      id: 'grp_v2',
+      name: 'Compartido',
+      ownerNodeId: 'lm-a',
+      members: [
+        { nodeId: 'lm-a', status: 'accepted' },
+        { nodeId: 'lm-b', status: 'accepted' },
+        { nodeId: 'lm-c', status: 'invited' },
+      ],
+    },
+  ])[0];
+  assert.deepEqual(group.nodeIds, ['A', 'B', 'C']);
+  assert.equal(group.ownerNodeId, 'A');
+  assert.equal(groupMemberStatus(group, 'C'), 'invited');
+  assert.equal(canEditGroup(group, 'A'), true);
+  assert.equal(canEditGroup(group, 'B'), false);
+  assert.equal(canEditGroup(group, 'B', true), true);
+  assert.equal(canInviteToGroup(group, 'B'), true);
+  assert.equal(canInviteToGroup(group, 'C'), false);
+});
+
+test('deleted v2 groups are hidden unless requested', () => {
+  const rows = [
+    { id: 'a', name: 'Alfa', deletedAt: '2026-01-01' },
+    { id: 'b', name: 'Bravo' },
+  ];
+  assert.deepEqual(normalizeGroups(rows).map((group) => group.id), ['b']);
+  assert.deepEqual(
+    normalizeGroups(rows, { includeDeleted: true }).map((group) => group.id),
+    ['a', 'b'],
+  );
 });

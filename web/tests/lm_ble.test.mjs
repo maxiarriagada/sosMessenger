@@ -2,11 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LmBle, LM_BLE_UUIDS } from '../lm_ble.js';
 import {
+  LM_BLE_CLOUD_FLAG_API_CONFIGURED,
+  LM_BLE_CLOUD_FLAG_WIFI_CONFIGURED,
+  LM_BLE_CLOUD_FLAG_WIFI_CONNECTED,
   LM_BLE_MAGIC,
+  LM_BLE_TYPE_CLOUD_STATUS,
   LM_BLE_TYPE_NAME,
   LM_BLE_TYPE_STATUS,
   LM_BLE_TYPE_TEXT_ACK,
   LM_BLE_VERSION,
+  LM_CLOUD_CONFIG_CHUNK_BYTES,
+  LM_CLOUD_STATUS_PACKET_BYTES,
   LM_NAME_PACKET_BYTES,
   LM_PEER_SNAPSHOT_HEADER_BYTES,
   LM_RADIO_MAGIC,
@@ -88,6 +94,30 @@ function nameBytes() {
   return bytes;
 }
 
+function cloudStatusBytes(overrides = {}) {
+  const bytes = new Uint8Array(LM_CLOUD_STATUS_PACKET_BYTES);
+  const view = new DataView(bytes.buffer);
+  view.setUint16(0, LM_BLE_MAGIC, true);
+  view.setUint8(2, LM_BLE_VERSION);
+  view.setUint8(3, LM_BLE_TYPE_CLOUD_STATUS);
+  writeFixed(view, 4, 17, overrides.nodeId ?? '5494');
+  view.setUint8(
+    21,
+    overrides.flags ??
+      (LM_BLE_CLOUD_FLAG_WIFI_CONFIGURED | LM_BLE_CLOUD_FLAG_API_CONFIGURED),
+  );
+  view.setUint8(22, overrides.wifiState ?? 1);
+  view.setUint8(23, overrides.cloudState ?? 1);
+  view.setUint8(24, overrides.nodeStatus ?? 0);
+  view.setUint8(25, overrides.nodeRole ?? 0);
+  view.setUint8(26, overrides.invitations ?? 0);
+  view.setUint8(27, overrides.groups ?? 0);
+  view.setUint32(32, overrides.revision ?? 0, true);
+  view.setUint32(36, overrides.lastSyncAgeS ?? 0, true);
+  writeFixed(view, 40, 48, overrides.error ?? '');
+  return bytes;
+}
+
 function ackBytes(msgId = 123) {
   const bytes = new Uint8Array(48);
   const view = new DataView(bytes.buffer);
@@ -143,8 +173,13 @@ function makeDevice() {
     [LM_BLE_UUIDS.textTx]: new FakeCharacteristic(),
     [LM_BLE_UUIDS.nameRx]: new FakeCharacteristic(),
     [LM_BLE_UUIDS.nameTx]: new FakeCharacteristic(),
+    [LM_BLE_UUIDS.cloudConfigRx]: new FakeCharacteristic({ write: true }),
+    [LM_BLE_UUIDS.cloudStatus]: new FakeCharacteristic(),
   };
   chars[LM_BLE_UUIDS.status].value = new DataView(statusBytes().buffer);
+  chars[LM_BLE_UUIDS.cloudStatus].value = new DataView(
+    cloudStatusBytes().buffer,
+  );
   const service = {
     async getCharacteristic(uuid) {
       if (!chars[uuid]) {
@@ -256,9 +291,64 @@ test('BLE service connects, parses notifications and writes packets', async () =
   assert.equal(chars[LM_BLE_UUIDS.nameRx].writes.length, 1);
   assert.equal(chars[LM_BLE_UUIDS.nameRx].writes[0].mode, 'with');
 
+  assert.equal(ble.cloudReady, true);
+  assert.equal(ble.cloudStatusReady, true);
+  assert.equal(ble.cloudStatus.nodeId, '5494');
+  assert.equal(chars[LM_BLE_UUIDS.cloudStatus].notifying, true);
+  chars[LM_BLE_UUIDS.cloudStatus].notify(
+    cloudStatusBytes({
+      nodeId: 'A608',
+      flags:
+        LM_BLE_CLOUD_FLAG_WIFI_CONFIGURED |
+        LM_BLE_CLOUD_FLAG_API_CONFIGURED |
+        LM_BLE_CLOUD_FLAG_WIFI_CONNECTED,
+      wifiState: 2,
+      cloudState: 3,
+      nodeStatus: 2,
+      revision: 9,
+      groups: 2,
+    }),
+  );
+  assert.equal(ble.cloudStatus.nodeId, 'A608');
+  assert.equal(ble.cloudStatus.wifiConnected, true);
+  assert.equal(ble.cloudStatus.cloudState, 3);
+  assert.equal(ble.cloudStatus.revision, 9);
+  assert.equal(ble.cloudStatus.groups, 2);
+
+  const cloudConfig = {
+    wifiSsid: 'Red',
+    wifiPass: 'clave',
+    url: 'https://flota.example.com',
+    fleetCode: 'FLT',
+    enrollSecret: 'secreto',
+  };
+  assert.equal(await ble.writeCloudConfig(cloudConfig, 7), true);
+  const cloudWrites = chars[LM_BLE_UUIDS.cloudConfigRx].writes;
+  assert.ok(cloudWrites.length >= 1);
+  assert.equal(cloudWrites.every((entry) => entry.mode === 'with'), true);
+  const total = new DataView(
+    cloudWrites[0].bytes.buffer,
+    cloudWrites[0].bytes.byteOffset,
+    cloudWrites[0].bytes.byteLength,
+  ).getUint16(8, true);
+  const merged = new Uint8Array(total);
+  for (const entry of cloudWrites) {
+    const view = new DataView(
+      entry.bytes.buffer,
+      entry.bytes.byteOffset,
+      entry.bytes.byteLength,
+    );
+    const index = view.getUint8(6);
+    const offset = index * LM_CLOUD_CONFIG_CHUNK_BYTES;
+    const size = Math.min(LM_CLOUD_CONFIG_CHUNK_BYTES, total - offset);
+    merged.set(entry.bytes.subarray(10, 10 + size), offset);
+  }
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(merged)), cloudConfig);
+
   await ble.disconnect();
   assert.equal(ble.connected, false);
   assert.equal(ble.status, null);
+  assert.equal(ble.cloudStatus, null);
   assert.equal(ble.peers.length, 0);
   assert.equal(ble.names.size, 0);
 });
@@ -268,10 +358,15 @@ test('name characteristics are optional for older firmware', async () => {
   const { device, chars } = makeDevice();
   delete chars[LM_BLE_UUIDS.nameRx];
   delete chars[LM_BLE_UUIDS.nameTx];
+  delete chars[LM_BLE_UUIDS.cloudConfigRx];
+  delete chars[LM_BLE_UUIDS.cloudStatus];
   await ble.connectDevice(device);
   assert.equal(ble.connected, true);
   assert.equal(ble.nameReady, false);
+  assert.equal(ble.cloudReady, false);
+  assert.equal(ble.cloudStatusReady, false);
   assert.equal(await ble.writeNames(new Uint8Array(98)), false);
+  assert.equal(await ble.writeCloudConfig({ clear: true }), false);
   await ble.disconnect();
 });
 

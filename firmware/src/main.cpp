@@ -13,6 +13,7 @@
 #include "wifi_ap.h"
 #else
 #include "ble_link.h"
+#include "net_sync.h"
 #include "node_identity.h"
 #endif
 
@@ -48,6 +49,7 @@ void setup() {
 #else
   nodeIdentityBegin();
   radioBegin();
+  cloudBegin();
   bleBegin();
 #endif
 }
@@ -62,6 +64,7 @@ void loop() {
   captivePortalLoop();
 #else
   radioLoop();
+  cloudLoop();
   bleLoop();
 #endif
 

@@ -6,6 +6,8 @@ export const LM_BLE_TYPE_TEXT = 3;
 export const LM_BLE_TYPE_TEXT_ACK = 4;
 export const LM_BLE_TYPE_NAME_CONFIG = 5;
 export const LM_BLE_TYPE_NAME = 6;
+export const LM_BLE_TYPE_CLOUD_CONFIG = 7;
+export const LM_BLE_TYPE_CLOUD_STATUS = 8;
 export const LM_GPS_FLAG_VALID = 0x01;
 export const LM_TEXT_FLAG_BROADCAST = 0x01;
 export const LM_TEXT_ACK_RECEIVED = 0;
@@ -18,6 +20,14 @@ export const LM_STATUS_PACKET_BYTES = 56;
 export const LM_NODE_NAME_MAX_BYTES = 32;
 export const LM_VESSEL_NAME_MAX_BYTES = 60;
 export const LM_NAME_CONFIG_PACKET_BYTES = 4 + 33 + 61;
+export const LM_CLOUD_CONFIG_CHUNK_BYTES = 220;
+export const LM_CLOUD_CONFIG_PACKET_BYTES = 230;
+export const LM_CLOUD_CONFIG_MAX_BYTES = 1024;
+export const LM_CLOUD_STATUS_PACKET_BYTES = 88;
+export const LM_CLOUD_ERROR_MAX_BYTES = 48;
+export const LM_BLE_CLOUD_FLAG_WIFI_CONFIGURED = 0x01;
+export const LM_BLE_CLOUD_FLAG_API_CONFIGURED = 0x02;
+export const LM_BLE_CLOUD_FLAG_WIFI_CONNECTED = 0x04;
 
 export const LM_RADIO_MAGIC = 0x4c4d;
 export const LM_RADIO_VERSION = 2;
@@ -305,6 +315,74 @@ export function decodeNamePacket(value) {
     id,
     nodeName: readFixedString(view, 21, 33),
     vesselName: readFixedString(view, 54, 61),
+  };
+}
+
+export function encodeCloudConfigChunks(config, transferId) {
+  const json = typeof config === 'string' ? config : JSON.stringify(config ?? {});
+  const payload = encoder.encode(json);
+  if (payload.length === 0) {
+    throw new RangeError('La configuración está vacía');
+  }
+  if (payload.length > LM_CLOUD_CONFIG_MAX_BYTES) {
+    throw new RangeError(
+      `La configuración supera ${LM_CLOUD_CONFIG_MAX_BYTES} bytes`,
+    );
+  }
+
+  const id =
+    Number.isInteger(transferId) && transferId > 0 && transferId <= 0xffff
+      ? transferId
+      : (randomMsgId() % 0xffff) + 1;
+  const count = Math.ceil(payload.length / LM_CLOUD_CONFIG_CHUNK_BYTES);
+  const chunks = [];
+  for (let index = 0; index < count; index += 1) {
+    const offset = index * LM_CLOUD_CONFIG_CHUNK_BYTES;
+    const size = Math.min(LM_CLOUD_CONFIG_CHUNK_BYTES, payload.length - offset);
+    const bytes = new Uint8Array(LM_CLOUD_CONFIG_PACKET_BYTES);
+    const view = viewOf(bytes);
+    view.setUint16(0, LM_BLE_MAGIC, true);
+    view.setUint8(2, LM_BLE_VERSION);
+    view.setUint8(3, LM_BLE_TYPE_CLOUD_CONFIG);
+    view.setUint16(4, id, true);
+    view.setUint8(6, index);
+    view.setUint8(7, count);
+    view.setUint16(8, payload.length, true);
+    bytes.set(payload.subarray(offset, offset + size), 10);
+    chunks.push(bytes);
+  }
+  return chunks;
+}
+
+export function decodeCloudStatus(value) {
+  const bytes = toBytes(value);
+  if (!bytes || bytes.length < LM_CLOUD_STATUS_PACKET_BYTES) {
+    return null;
+  }
+  const view = viewOf(bytes);
+  if (
+    view.getUint16(0, true) !== LM_BLE_MAGIC ||
+    view.getUint8(2) !== LM_BLE_VERSION ||
+    view.getUint8(3) !== LM_BLE_TYPE_CLOUD_STATUS
+  ) {
+    return null;
+  }
+  const flags = view.getUint8(21);
+  return {
+    nodeId: readFixedString(view, 4, 17),
+    flags,
+    wifiConfigured: (flags & LM_BLE_CLOUD_FLAG_WIFI_CONFIGURED) !== 0,
+    apiConfigured: (flags & LM_BLE_CLOUD_FLAG_API_CONFIGURED) !== 0,
+    wifiConnected: (flags & LM_BLE_CLOUD_FLAG_WIFI_CONNECTED) !== 0,
+    wifiState: view.getUint8(22),
+    cloudState: view.getUint8(23),
+    nodeStatus: view.getUint8(24),
+    nodeRole: view.getUint8(25),
+    invitations: view.getUint8(26),
+    groups: view.getUint8(27),
+    revision: view.getUint32(32, true),
+    lastSyncAgeS: view.getUint32(36, true),
+    error: readFixedString(view, 40, LM_CLOUD_ERROR_MAX_BYTES),
   };
 }
 

@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  LM_BLE_CLOUD_FLAG_API_CONFIGURED,
+  LM_BLE_CLOUD_FLAG_WIFI_CONFIGURED,
+  LM_BLE_CLOUD_FLAG_WIFI_CONNECTED,
   LM_BLE_MAGIC,
+  LM_BLE_TYPE_CLOUD_CONFIG,
+  LM_BLE_TYPE_CLOUD_STATUS,
   LM_BLE_TYPE_GPS,
   LM_BLE_TYPE_NAME,
   LM_BLE_TYPE_NAME_CONFIG,
@@ -9,6 +14,10 @@ import {
   LM_BLE_TYPE_TEXT,
   LM_BLE_TYPE_TEXT_ACK,
   LM_BLE_VERSION,
+  LM_CLOUD_CONFIG_CHUNK_BYTES,
+  LM_CLOUD_CONFIG_MAX_BYTES,
+  LM_CLOUD_CONFIG_PACKET_BYTES,
+  LM_CLOUD_STATUS_PACKET_BYTES,
   LM_GPS_FLAG_VALID,
   LM_NAME_CONFIG_PACKET_BYTES,
   LM_NAME_PACKET_BYTES,
@@ -18,12 +27,14 @@ import {
   LM_RADIO_TYPE_PEER_SNAPSHOT,
   LM_RADIO_VERSION,
   LM_TEXT_FLAG_BROADCAST,
+  decodeCloudStatus,
   decodeGpsPacket,
   decodeNamePacket,
   decodePeerSnapshot,
   decodeStatus,
   decodeText,
   decodeTextAck,
+  encodeCloudConfigChunks,
   encodeGpsPacket,
   encodeNameConfigPacket,
   encodeTextPacket,
@@ -33,6 +44,7 @@ import {
 } from '../lm_packets.js';
 
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 
 function writeFixed(view, offset, length, value) {
   const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
@@ -197,6 +209,83 @@ test('status decode', () => {
   assert.equal(status.seq, 99);
 });
 
+test('cloud status decode', () => {
+  const bytes = new Uint8Array(LM_CLOUD_STATUS_PACKET_BYTES);
+  const view = new DataView(bytes.buffer);
+  view.setUint16(0, LM_BLE_MAGIC, true);
+  view.setUint8(2, LM_BLE_VERSION);
+  view.setUint8(3, LM_BLE_TYPE_CLOUD_STATUS);
+  writeFixed(view, 4, 17, 'A608');
+  view.setUint8(
+    21,
+    LM_BLE_CLOUD_FLAG_WIFI_CONFIGURED |
+      LM_BLE_CLOUD_FLAG_API_CONFIGURED |
+      LM_BLE_CLOUD_FLAG_WIFI_CONNECTED,
+  );
+  view.setUint8(22, 2);
+  view.setUint8(23, 3);
+  view.setUint8(24, 2);
+  view.setUint8(25, 1);
+  view.setUint8(26, 2);
+  view.setUint8(27, 4);
+  view.setUint32(32, 42, true);
+  view.setUint32(36, 90, true);
+  writeFixed(view, 40, 48, 'sin errores');
+  const status = decodeCloudStatus(bytes);
+  assert.equal(status.nodeId, 'A608');
+  assert.equal(status.wifiConfigured, true);
+  assert.equal(status.apiConfigured, true);
+  assert.equal(status.wifiConnected, true);
+  assert.equal(status.wifiState, 2);
+  assert.equal(status.cloudState, 3);
+  assert.equal(status.nodeStatus, 2);
+  assert.equal(status.nodeRole, 1);
+  assert.equal(status.invitations, 2);
+  assert.equal(status.groups, 4);
+  assert.equal(status.revision, 42);
+  assert.equal(status.lastSyncAgeS, 90);
+  assert.equal(status.error, 'sin errores');
+});
+
+test('cloud config chunks split and reassemble', () => {
+  const config = {
+    wifiSsid: 'Red del puerto',
+    wifiPass: 'clave segura',
+    url: 'https://flota.example.com',
+    fleetCode: 'FLOTA-1',
+    enrollSecret: 'secreto-123456',
+  };
+  const json = JSON.stringify(config);
+  const chunks = encodeCloudConfigChunks(config, 0x1234);
+  assert.equal(
+    chunks.length,
+    Math.ceil(utf8Length(json) / LM_CLOUD_CONFIG_CHUNK_BYTES),
+  );
+  const merged = new Uint8Array(utf8Length(json));
+  for (const chunk of chunks) {
+    assert.equal(chunk.length, LM_CLOUD_CONFIG_PACKET_BYTES);
+    const view = new DataView(chunk.buffer);
+    assert.equal(view.getUint16(0, true), LM_BLE_MAGIC);
+    assert.equal(view.getUint8(2), LM_BLE_VERSION);
+    assert.equal(view.getUint8(3), LM_BLE_TYPE_CLOUD_CONFIG);
+    assert.equal(view.getUint16(4, true), 0x1234);
+    assert.equal(view.getUint8(7), chunks.length);
+    assert.equal(view.getUint16(8, true), merged.length);
+    const index = view.getUint8(6);
+    const offset = index * LM_CLOUD_CONFIG_CHUNK_BYTES;
+    const size = Math.min(LM_CLOUD_CONFIG_CHUNK_BYTES, merged.length - offset);
+    merged.set(chunk.subarray(10, 10 + size), offset);
+  }
+  assert.equal(decoder.decode(merged), json);
+});
+
+test('cloud config rejects oversized payloads', () => {
+  assert.throws(
+    () => encodeCloudConfigChunks('x'.repeat(LM_CLOUD_CONFIG_MAX_BYTES + 1)),
+    RangeError,
+  );
+});
+
 test('peer snapshot decode', () => {
   const bytes = new Uint8Array(LM_PEER_SNAPSHOT_HEADER_BYTES + 56);
   const view = new DataView(bytes.buffer);
@@ -289,6 +378,7 @@ test('invalid magic is rejected', () => {
   assert.equal(decodePeerSnapshot(bytes), null);
   assert.equal(decodeGpsPacket(bytes), null);
   assert.equal(decodeNamePacket(bytes), null);
+  assert.equal(decodeCloudStatus(new Uint8Array(LM_CLOUD_STATUS_PACKET_BYTES)), null);
   assert.equal(decodeStatus(new Uint8Array(10)), null);
 });
 
@@ -309,9 +399,14 @@ test('constants match firmware contract', () => {
   assert.equal(LM_BLE_TYPE_TEXT_ACK, 4);
   assert.equal(LM_BLE_TYPE_NAME_CONFIG, 5);
   assert.equal(LM_BLE_TYPE_NAME, 6);
+  assert.equal(LM_BLE_TYPE_CLOUD_CONFIG, 7);
+  assert.equal(LM_BLE_TYPE_CLOUD_STATUS, 8);
   assert.equal(LM_RADIO_TYPE_NAME, 5);
   assert.equal(LM_NAME_CONFIG_PACKET_BYTES, 98);
   assert.equal(LM_NAME_PACKET_BYTES, 115);
+  assert.equal(LM_CLOUD_CONFIG_CHUNK_BYTES, 220);
+  assert.equal(LM_CLOUD_CONFIG_PACKET_BYTES, 230);
+  assert.equal(LM_CLOUD_STATUS_PACKET_BYTES, 88);
   assert.equal(LM_GPS_FLAG_VALID, 1);
   assert.equal(LM_TEXT_FLAG_BROADCAST, 1);
 });

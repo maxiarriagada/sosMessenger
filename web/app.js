@@ -23,13 +23,20 @@ import {
 } from './lm_track.js';
 import { putTrack, getTrack, deleteTrack } from './lm_track_store.js';
 import {
+  LEGACY_NODE_GROUPS_KEY,
   LEGACY_SHOW_ALL_KEY,
+  MAX_GROUP_MEMBERS,
+  MEMBER_ACCEPTED,
+  MEMBER_REJECTED,
   NODE_GROUPS_KEY,
   NODE_VIEW_KEY,
+  canEditGroup,
+  canInviteToGroup,
   createGroup,
   filterPeersByView,
   findGroup,
   formatGroupView,
+  groupMemberStatus,
   isGroupDraftDirty,
   migrateLegacyView,
   normalizeGroups,
@@ -41,6 +48,25 @@ import {
   viewLabel,
   viewOptions,
 } from './lm_groups.js';
+import {
+  LmApi,
+  clearApiSession,
+  loadApiConfig,
+  loadApiSession,
+  normalizeApiUrl,
+  saveApiConfig,
+  saveApiSession,
+} from './lm_api.js';
+import {
+  loadQueue,
+  mergeSnapshot,
+  queueGroupDelete,
+  queueGroupInvite,
+  queueGroupRespond,
+  queueGroupUpsert,
+  removeAppliedOps,
+  saveQueue,
+} from './lm_group_sync.js';
 import {
   LM_TEXT_FLAG_BROADCAST,
   encodeGpsPacket,
@@ -560,6 +586,7 @@ const TRACK_REPLIED_KEY = 'lm_track_replied_v1';
 const MOB_WAYPOINT_KEY = 'lm_mob_waypoint_v1';
 const VESSEL_KEY = 'lm_vessel_v1';
 const VESSEL_TRIP_KEY = 'lm_vessel_trip_v1';
+const NODE_WIFI_SSID_KEY = 'lm_node_wifi_ssid_v1';
 const MAP_CENTER_KEY = 'lm_map_center_v1';
 const ACTIVE_TRACK_KEY = 'lm_active_track_id_v1';
 const TRACK_FOLLOW_KEY = 'lm_track_follow_v1';
@@ -568,7 +595,16 @@ const DEFAULT_MAP_CENTER = [-34.6037, -58.3816];
 const DEFAULT_MAP_ZOOM = 11;
 
 function loadNodeGroups() {
-  return normalizeGroups(loadPreference(NODE_GROUPS_KEY, []));
+  const current = loadPreference(NODE_GROUPS_KEY, null);
+  if (current !== null) {
+    return normalizeGroups(current);
+  }
+  const legacy = loadPreference(LEGACY_NODE_GROUPS_KEY, []);
+  const groups = normalizeGroups(legacy);
+  if (groups.length > 0) {
+    savePreference(NODE_GROUPS_KEY, groups);
+  }
+  return groups;
 }
 
 function loadNodeView(groups) {
@@ -646,6 +682,22 @@ const state = {
   groupEditingId: null,
   groupDraftName: '',
   groupDraftNodeIds: new Set(),
+  apiConfig: loadApiConfig(),
+  apiSession: loadApiSession(),
+  nodeWifiSsid: String(loadPreference(NODE_WIFI_SSID_KEY, '') || ''),
+  groupQueue: loadQueue(),
+  cloudBusy: false,
+  cloudAutoNode: '',
+  syncInFlight: false,
+  syncStatus: 'idle',
+  syncError: '',
+  syncRevision: Number(loadApiSession()?.revision) || 0,
+  lastSyncAt: null,
+  syncTimer: null,
+  invitations: [],
+  pendingNodes: [],
+  fleetNodes: [],
+  remoteNode: null,
   activeTrack: null,
   activeTrackId: loadPreference(ACTIVE_TRACK_KEY, null),
   trackFollowEnabled: loadPreference(TRACK_FOLLOW_KEY, false),
@@ -683,6 +735,11 @@ const state = {
   scrollChatTop: false,
 };
 
+const api = new LmApi({
+  baseUrl: state.apiConfig.url,
+  token: state.apiSession?.token || '',
+});
+
 function init() {
   chat.addEventListener('change', onChatChange);
   chat.load();
@@ -701,8 +758,14 @@ function init() {
   registerServiceWorker();
   render();
   renderVessel();
+  renderCloud();
+  renderInvitations();
+  renderAdminNodes();
   renderMessages();
   restoreSession();
+  if (state.apiSession) {
+    scheduleGroupSync(1500);
+  }
   initOfflineMaps();
   if (location.hash === '#map') {
     setTab('map');
@@ -713,6 +776,11 @@ function init() {
   }
   document.addEventListener('visibilitychange', onVisibilityChange);
   setInterval(renderFreshness, 1000);
+  setInterval(() => {
+    if (!document.hidden && state.apiSession && state.apiConfig.url) {
+      scheduleGroupSync(200);
+    }
+  }, 60000);
   if (state.wakeLockEnabled) {
     acquireWakeLock();
   }
@@ -766,6 +834,15 @@ function bindEvents() {
   $('trackStopConfirm')?.addEventListener('click', confirmStopTracking);
   $('trackStopCancel')?.addEventListener('click', cancelStopTracking);
   $('trackStopModal')?.addEventListener('close', onTrackStopModalClose);
+  $('cloudConnectBtn')?.addEventListener('click', () => {
+    connectCloud({ manual: true });
+  });
+  $('cloudSyncBtn')?.addEventListener('click', () => {
+    syncGroups({ manual: true });
+  });
+  $('cloudForgetBtn')?.addEventListener('click', forgetCloudToken);
+  $('nodeCloudConfigBtn')?.addEventListener('click', configureNodeCloud);
+  $('nodeCloudClearBtn')?.addEventListener('click', clearNodeCloudConfig);
   $('groupCreateBtn').addEventListener('click', createGroupFromInput);
   $('groupNameInput').addEventListener('keydown', (event) => {
     if (event.key === 'Enter') {
@@ -840,6 +917,10 @@ function onBleState(snapshot) {
   render();
   if (namesChanged) {
     renderMessages();
+  }
+  void maybeAutoConnectCloud();
+  if (snapshot.connected && state.apiSession) {
+    scheduleGroupSync(1200);
   }
   flushPending();
 }
@@ -1050,6 +1131,10 @@ function render() {
   renderTrackPanel();
   renderPeers(snapshot);
   renderGroups(snapshot);
+  renderInvitations();
+  renderAdminNodes();
+  renderCloud();
+  renderNodeCloud(snapshot);
   renderNodeViewControls();
   renderNavigation(snapshot);
   renderStaleBanner(snapshot);
@@ -1135,7 +1220,10 @@ function formatVesselTrip(trip) {
 }
 
 function currentOwnNodeId() {
-  return normalizeNodeId(state.nodeIdentity?.id || ble.status?.nodeId || '');
+  const connected = normalizeNodeId(
+    state.nodeIdentity?.id || ble.status?.nodeId || '',
+  );
+  return connected || normalizeNodeId(state.apiSession?.nodeId || '');
 }
 
 function nodeLabel(id) {
@@ -1688,6 +1776,9 @@ async function releaseWakeLock() {
 }
 
 function onVisibilityChange() {
+  if (!document.hidden && state.apiSession) {
+    scheduleGroupSync(500);
+  }
   if (!state.wakeLockEnabled) {
     renderWakeLock();
     return;
@@ -2025,6 +2116,9 @@ function renderGroups(snapshot, options = {}) {
 }
 
 function renderGroupRow(item, group) {
+  const ownId = currentOwnNodeId();
+  const editable = canEditGroup(group, ownId, isCloudSuperAdmin());
+  const invitable = canInviteToGroup(group, ownId, isCloudSuperAdmin());
   const head = document.createElement('div');
   head.className = 'group-head';
   const copy = document.createElement('div');
@@ -2034,10 +2128,15 @@ function renderGroupRow(item, group) {
   title.textContent = group.name;
   const meta = document.createElement('p');
   meta.className = 'group-meta';
-  meta.textContent =
+  const owner =
+    group.ownerNodeId && group.ownerNodeId !== ownId
+      ? ` · dueño ${nodeLabel(group.ownerNodeId)}`
+      : '';
+  const memberText =
     group.nodeIds.length > 0
       ? `${group.nodeIds.length} nodo${group.nodeIds.length === 1 ? '' : 's'} · ${group.nodeIds.map((id) => nodeLabel(id)).join(' · ')}`
       : 'Sin nodos';
+  meta.textContent = `${memberText}${owner}`;
   copy.append(title, meta);
   head.append(copy);
   if (state.nodeView === formatGroupView(group.id)) {
@@ -2054,12 +2153,23 @@ function renderGroupRow(item, group) {
   viewBtn.textContent = 'Ver';
   viewBtn.disabled = group.nodeIds.length === 0;
   viewBtn.addEventListener('click', () => setNodeView(formatGroupView(group.id)));
-  const editBtn = document.createElement('button');
-  editBtn.type = 'button';
-  editBtn.className = 'btn btn-small';
-  editBtn.textContent = 'Editar';
-  editBtn.addEventListener('click', () => startGroupEdit(group.id));
-  actions.append(viewBtn, editBtn);
+  actions.append(viewBtn);
+  if (invitable) {
+    const inviteBtn = document.createElement('button');
+    inviteBtn.type = 'button';
+    inviteBtn.className = 'btn btn-small';
+    inviteBtn.textContent = 'Invitar';
+    inviteBtn.addEventListener('click', () => inviteNodeToGroup(group.id));
+    actions.append(inviteBtn);
+  }
+  if (editable) {
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'btn btn-small';
+    editBtn.textContent = 'Editar';
+    editBtn.addEventListener('click', () => startGroupEdit(group.id));
+    actions.append(editBtn);
+  }
   item.append(head, actions);
 }
 
@@ -2139,6 +2249,11 @@ function renderGroupEditor(item, group, peers) {
       checkbox.checked = state.groupDraftNodeIds.has(id);
       checkbox.addEventListener('change', () => {
         if (checkbox.checked) {
+          if (state.groupDraftNodeIds.size >= MAX_GROUP_MEMBERS) {
+            checkbox.checked = false;
+            toast(`Máximo ${MAX_GROUP_MEMBERS} nodos por grupo.`);
+            return;
+          }
           state.groupDraftNodeIds.add(id);
         } else {
           state.groupDraftNodeIds.delete(id);
@@ -2177,6 +2292,13 @@ function renderGroupEditor(item, group, peers) {
     const id = normalizeNodeId(idInput.value);
     if (!id) {
       toast('Ingresá un ID de nodo válido.');
+      return;
+    }
+    if (
+      !state.groupDraftNodeIds.has(id) &&
+      state.groupDraftNodeIds.size >= MAX_GROUP_MEMBERS
+    ) {
+      toast(`Máximo ${MAX_GROUP_MEMBERS} nodos por grupo.`);
       return;
     }
     state.groupDraftName = nameInput.value;
@@ -2224,6 +2346,10 @@ function startGroupEdit(id) {
   if (!group) {
     return;
   }
+  if (!canEditGroup(group, currentOwnNodeId(), isCloudSuperAdmin())) {
+    toast('Solo el dueño del grupo puede editarlo.');
+    return;
+  }
   if (!confirmDiscardGroupDraft(`editar el grupo ${group.name}`)) {
     return;
   }
@@ -2254,6 +2380,12 @@ function saveGroupEdit(id) {
       nodeIds: [...state.groupDraftNodeIds],
     });
     persistNodeGroups();
+    const updated = findGroup(state.nodeGroups, id);
+    if (updated) {
+      state.groupQueue = queueGroupUpsert(state.groupQueue, updated);
+      saveQueue(state.groupQueue);
+      scheduleGroupSync();
+    }
     state.groupEditingId = null;
     state.groupDraftName = '';
     state.groupDraftNodeIds = new Set();
@@ -2270,10 +2402,16 @@ function deleteGroupById(id) {
   if (!group) {
     return;
   }
+  if (!canEditGroup(group, currentOwnNodeId(), isCloudSuperAdmin())) {
+    toast('Solo el dueño o super admin puede eliminar el grupo.');
+    return;
+  }
   if (!window.confirm(`¿Eliminar el grupo ${group.name}?`)) {
     return;
   }
   state.nodeGroups = removeGroup(state.nodeGroups, id);
+  state.groupQueue = queueGroupDelete(state.groupQueue, id);
+  saveQueue(state.groupQueue);
   persistNodeGroups();
   if (state.groupEditingId === id) {
     state.groupEditingId = null;
@@ -2281,6 +2419,7 @@ function deleteGroupById(id) {
     state.groupDraftNodeIds = new Set();
   }
   ensureNodeView();
+  scheduleGroupSync();
   toast('Grupo eliminado.');
   render();
 }
@@ -2292,11 +2431,16 @@ function createGroupFromInput() {
   }
   try {
     const before = new Set(state.nodeGroups.map((group) => group.id));
-    state.nodeGroups = createGroup(state.nodeGroups, input.value, []);
+    state.nodeGroups = createGroup(state.nodeGroups, input.value, [], {
+      ownerNodeId: currentOwnNodeId(),
+    });
     persistNodeGroups();
     const created = state.nodeGroups.find((group) => !before.has(group.id));
     input.value = '';
     if (created) {
+      state.groupQueue = queueGroupUpsert(state.groupQueue, created);
+      saveQueue(state.groupQueue);
+      scheduleGroupSync();
       state.groupEditingId = created.id;
       state.groupDraftName = created.name;
       state.groupDraftNodeIds = new Set(created.nodeIds);
@@ -2306,6 +2450,764 @@ function createGroupFromInput() {
   } catch (error) {
     toast(error?.message || 'No se pudo crear el grupo.');
   }
+}
+
+function cloudConfigFromInputs() {
+  const urlInput = $('cloudUrlInput');
+  const fleetInput = $('cloudFleetCodeInput');
+  const secretInput = $('cloudSecretInput');
+  return {
+    url: normalizeApiUrl(urlInput?.value || state.apiConfig.url),
+    fleetCode: String(fleetInput?.value ?? state.apiConfig.fleetCode).trim(),
+    enrollSecret: String(
+      secretInput?.value ?? state.apiConfig.enrollSecret,
+    ).trim(),
+  };
+}
+
+function cloudConfigReady(config = state.apiConfig) {
+  return Boolean(
+    config.url &&
+      config.fleetCode &&
+      config.enrollSecret.length >= 6,
+  );
+}
+
+function isCloudApprover() {
+  return ['approver', 'super_admin'].includes(state.remoteNode?.role);
+}
+
+function isCloudSuperAdmin() {
+  return state.remoteNode?.role === 'super_admin';
+}
+
+function renderCloud() {
+  const urlInput = $('cloudUrlInput');
+  const fleetInput = $('cloudFleetCodeInput');
+  const secretInput = $('cloudSecretInput');
+  const status = $('cloudStatus');
+  const badge = $('cloudBadge');
+  const hint = $('cloudHint');
+  if (!status || !badge) {
+    return;
+  }
+  if (urlInput && document.activeElement !== urlInput) {
+    urlInput.value = state.apiConfig.url || '';
+  }
+  if (fleetInput && document.activeElement !== fleetInput) {
+    fleetInput.value = state.apiConfig.fleetCode || '';
+  }
+  if (secretInput && document.activeElement !== secretInput) {
+    secretInput.value = state.apiConfig.enrollSecret || '';
+  }
+
+  const nodeId = currentOwnNodeId();
+  let label = 'Sin configurar';
+  let kind = 'muted';
+  if (!cloudConfigReady()) {
+    label = 'Configuración incompleta';
+  } else if (!nodeId) {
+    label = 'Conectá un nodo por BLE';
+    kind = 'warn';
+  } else if (state.cloudBusy) {
+    label = 'Conectando...';
+    kind = 'info';
+  } else if (!state.apiSession) {
+    label = 'Listo para conectar';
+    kind = 'info';
+  } else if (state.syncInFlight || state.syncStatus === 'syncing') {
+    label = 'Sincronizando...';
+    kind = 'info';
+  } else if (state.syncStatus === 'error') {
+    label = 'Error de sincronización';
+    kind = 'error';
+  } else if (state.remoteNode?.status === 'pending') {
+    label = 'Nodo pendiente de aprobación';
+    kind = 'warn';
+  } else if (state.remoteNode?.status === 'rejected') {
+    label = 'Nodo rechazado';
+    kind = 'error';
+  } else if (state.remoteNode?.status === 'approved') {
+    label = `Sincronizado · ${state.lastSyncAt ? formatTime(state.lastSyncAt) : 'ahora'}`;
+    kind = 'ok';
+  } else {
+    label = `Conectado como LM-${state.apiSession.nodeId}`;
+    kind = 'info';
+  }
+  status.textContent = label;
+  badge.textContent = kind === 'ok' ? 'ON' : kind === 'error' ? '!' : kind === 'warn' ? 'PEND' : 'OFF';
+  badge.className = `badge badge-${kind}`;
+
+  if (hint) {
+    if (!cloudConfigReady()) {
+      hint.textContent = 'Completá URL, código de flota y secreto del nodo.';
+    } else if (!nodeId) {
+      hint.textContent = 'Conectá el nodo por BLE para enrolarlo y sincronizar grupos.';
+    } else if (state.syncStatus === 'error' && state.syncError) {
+      hint.textContent = state.syncError;
+    } else if (state.remoteNode?.status === 'pending') {
+      hint.textContent = 'Un aprobador debe habilitar este nodo desde Administración de nodos.';
+    } else if (state.groupQueue.length > 0) {
+      hint.textContent = `${state.groupQueue.length} cambio${state.groupQueue.length === 1 ? '' : 's'} pendiente${state.groupQueue.length === 1 ? '' : 's'} de sincronizar.`;
+    } else {
+      hint.textContent = 'La nube conserva los grupos aunque este nodo esté desconectado.';
+    }
+  }
+}
+
+const NODE_CLOUD_WIFI_LABELS = [
+  'WiFi apagado',
+  'WiFi conectando',
+  'WiFi conectado',
+  'WiFi con error',
+];
+const NODE_CLOUD_STATE_LABELS = [
+  'nube desactivada',
+  'conectando',
+  'pendiente',
+  'sincronizada',
+  'error',
+  'token inválido',
+];
+const NODE_CLOUD_NODE_STATUS_LABELS = [
+  'desconocido',
+  'pendiente',
+  'aprobado',
+  'rechazado',
+];
+const NODE_CLOUD_ROLE_LABELS = ['miembro', 'aprobador', 'super admin'];
+
+function renderNodeCloud(snapshot = ble.snapshot()) {
+  const status = $('nodeCloudStatus');
+  const badge = $('nodeCloudBadge');
+  const hint = $('nodeCloudHint');
+  const configBtn = $('nodeCloudConfigBtn');
+  const clearBtn = $('nodeCloudClearBtn');
+  if (!status || !badge) {
+    return;
+  }
+
+  const ssidInput = $('nodeWifiSsidInput');
+  if (ssidInput && document.activeElement !== ssidInput) {
+    ssidInput.value = state.nodeWifiSsid || '';
+  }
+
+  const cloud = snapshot.cloudStatus;
+  let label = 'Sin estado del nodo';
+  let kind = 'muted';
+  if (!snapshot.supported) {
+    label = 'BLE no disponible';
+  } else if (!snapshot.connected) {
+    label = 'Sin BLE';
+  } else if (!snapshot.cloudStatusReady || !cloud) {
+    label = 'Firmware sin estado de nube';
+    kind = 'warn';
+  } else if (cloud.cloudState === 3) {
+    label = `${nodeLabel(cloud.nodeId)} · sincronizado · rev ${cloud.revision}`;
+    kind = 'ok';
+  } else if (cloud.cloudState === 2) {
+    label = `${nodeLabel(cloud.nodeId)} · pendiente de aprobación`;
+    kind = 'warn';
+  } else if (cloud.cloudState === 5) {
+    label = `${nodeLabel(cloud.nodeId)} · token vencido`;
+    kind = 'error';
+  } else if (cloud.cloudState === 4) {
+    label = `${nodeLabel(cloud.nodeId)} · error de nube`;
+    kind = 'error';
+  } else if (cloud.cloudState === 1) {
+    label = `${nodeLabel(cloud.nodeId)} · conectando`;
+    kind = 'info';
+  } else {
+    label = `${nodeLabel(cloud.nodeId)} · sin configurar`;
+  }
+  status.textContent = label;
+  setBadge(
+    badge,
+    kind === 'ok'
+      ? 'ON'
+      : kind === 'error'
+        ? '!'
+        : kind === 'warn'
+          ? 'PEND'
+          : kind === 'info'
+            ? '...'
+            : 'OFF',
+    kind,
+  );
+
+  const canSend = Boolean(snapshot.connected && snapshot.cloudReady);
+  if (configBtn) {
+    configBtn.disabled = !canSend;
+  }
+  if (clearBtn) {
+    clearBtn.disabled = !canSend;
+  }
+
+  if (!hint) {
+    return;
+  }
+  if (!snapshot.supported) {
+    hint.textContent = 'Este navegador no expone Bluetooth.';
+    return;
+  }
+  if (!snapshot.connected) {
+    hint.textContent =
+      'Conectá el nodo por BLE. El nodo usa la URL, flota y secreto de la tarjeta anterior.';
+    return;
+  }
+  if (!snapshot.cloudReady) {
+    hint.textContent = 'Este firmware no permite configurar la nube por BLE.';
+    return;
+  }
+  if (!cloud) {
+    hint.textContent = 'Esperando el estado de nube del nodo...';
+    return;
+  }
+
+  if (cloud.error) {
+    hint.textContent = `Nodo: ${cloud.error}`;
+    return;
+  }
+  const parts = [
+    NODE_CLOUD_WIFI_LABELS[cloud.wifiState] || `WiFi ${cloud.wifiState}`,
+    NODE_CLOUD_STATE_LABELS[cloud.cloudState] || `nube ${cloud.cloudState}`,
+    `nodo ${NODE_CLOUD_NODE_STATUS_LABELS[cloud.nodeStatus] || cloud.nodeStatus}`,
+    `rol ${NODE_CLOUD_ROLE_LABELS[cloud.nodeRole] || cloud.nodeRole}`,
+    `${cloud.groups} grupo${cloud.groups === 1 ? '' : 's'}`,
+    `${cloud.invitations} invitación${cloud.invitations === 1 ? '' : 'es'}`,
+  ];
+  if (cloud.lastSyncAgeS > 0) {
+    parts.push(`última sync hace ${formatAge(cloud.lastSyncAgeS * 1000)}`);
+  }
+  hint.textContent = parts.join(' · ');
+}
+
+function nodeCloudPayload() {
+  const ssid = String($('nodeWifiSsidInput')?.value || '').trim();
+  const password = String($('nodeWifiPassInput')?.value || '');
+  const apiConfig = cloudConfigFromInputs();
+  const payload = {};
+  if (ssid) {
+    payload.wifiSsid = ssid;
+    payload.wifiPass = password;
+  }
+  if (cloudConfigReady(apiConfig)) {
+    payload.url = apiConfig.url;
+    payload.fleetCode = apiConfig.fleetCode;
+    payload.enrollSecret = apiConfig.enrollSecret;
+  }
+  return { payload, ssid, apiConfig };
+}
+
+async function configureNodeCloud() {
+  if (!ble.connected || !ble.cloudReady) {
+    toast('Conectá un nodo por BLE con soporte de nube.');
+    return;
+  }
+  const { payload, ssid, apiConfig } = nodeCloudPayload();
+  if (!payload.wifiSsid && !payload.url) {
+    toast('Cargá el WiFi del nodo o completá URL, flota y secreto.');
+    return;
+  }
+  const sent = await ble.writeCloudConfig(payload);
+  if (!sent) {
+    toast(ble.error || 'No se pudo configurar el nodo.');
+    return;
+  }
+  if (payload.url && cloudConfigReady(apiConfig)) {
+    state.apiConfig = apiConfig;
+    saveApiConfig(apiConfig);
+    api.setBaseUrl(apiConfig.url);
+    renderCloud();
+  }
+  if (ssid) {
+    state.nodeWifiSsid = ssid;
+    savePreference(NODE_WIFI_SSID_KEY, ssid);
+    const passInput = $('nodeWifiPassInput');
+    if (passInput) {
+      passInput.value = '';
+    }
+    toast('WiFi y nube enviados al nodo.');
+  } else {
+    toast('Configuración de nube enviada al nodo.');
+  }
+  renderNodeCloud(ble.snapshot());
+}
+
+async function clearNodeCloudConfig() {
+  if (!ble.connected || !ble.cloudReady) {
+    toast('Conectá un nodo por BLE con soporte de nube.');
+    return;
+  }
+  if (
+    !window.confirm(
+      '¿Borrar WiFi, servidor, flota, secreto y token guardados en el nodo?',
+    )
+  ) {
+    return;
+  }
+  if (await ble.writeCloudConfig({ clear: true })) {
+    state.nodeWifiSsid = '';
+    savePreference(NODE_WIFI_SSID_KEY, '');
+    const passInput = $('nodeWifiPassInput');
+    if (passInput) {
+      passInput.value = '';
+    }
+    toast('Configuración borrada del nodo.');
+    renderNodeCloud(ble.snapshot());
+  } else {
+    toast(ble.error || 'No se pudo borrar la configuración.');
+  }
+}
+
+function uploadLocalGroups() {
+  const ownId = currentOwnNodeId();
+  let queue = state.groupQueue;
+  for (const group of state.nodeGroups) {
+    if (group.ownerNodeId && group.ownerNodeId !== ownId) {
+      continue;
+    }
+    queue = queueGroupUpsert(queue, group);
+  }
+  state.groupQueue = queue;
+  saveQueue(state.groupQueue);
+}
+
+async function connectCloud({ manual = false } = {}) {
+  if (state.cloudBusy) {
+    return false;
+  }
+  const config = cloudConfigFromInputs();
+  if (!cloudConfigReady(config)) {
+    if (manual) {
+      toast('Completá URL, código de flota y secreto del nodo.');
+    }
+    return false;
+  }
+  saveApiConfig(config);
+  state.apiConfig = config;
+  api.setBaseUrl(config.url);
+  const nodeId = currentOwnNodeId();
+  if (!nodeId) {
+    if (manual) {
+      toast('Conectá el nodo por BLE antes de conectar la nube.');
+    }
+    return false;
+  }
+  state.cloudBusy = true;
+  state.syncError = '';
+  renderCloud();
+  let newSession = false;
+  try {
+    if (!state.apiSession || state.apiSession.nodeId !== nodeId) {
+      const result = await api.enroll({
+        fleetCode: config.fleetCode,
+        nodeId,
+        enrollSecret: config.enrollSecret,
+        clientId: `web-${nodeId}`,
+        platform: 'pwa',
+      });
+      state.apiSession = {
+        token: result.token,
+        nodeId: result.node?.id || nodeId,
+        fleetId: result.fleet?.id || '',
+        revision: Number(result.fleet?.revision) || 0,
+        savedAt: new Date().toISOString(),
+      };
+      state.syncRevision = state.apiSession.revision;
+      state.remoteNode = result.node || null;
+      newSession = true;
+      saveApiSession(state.apiSession);
+      api.setToken(state.apiSession.token);
+      toast(
+        result.node?.status === 'approved'
+          ? 'Nube conectada.'
+          : 'Nodo enrolado; falta aprobación.',
+      );
+    }
+    state.cloudAutoNode = nodeId;
+    state.syncStatus = 'idle';
+    if (newSession) {
+      uploadLocalGroups();
+    }
+    await syncGroups({ manual });
+    return true;
+  } catch (error) {
+    state.syncStatus = 'error';
+    state.syncError = error?.message || 'No se pudo conectar.';
+    state.cloudAutoNode = '';
+    if (manual) {
+      toast(state.syncError);
+    }
+    return false;
+  } finally {
+    state.cloudBusy = false;
+    renderCloud();
+  }
+}
+
+function maybeAutoConnectCloud() {
+  const nodeId = currentOwnNodeId();
+  if (!nodeId || state.cloudBusy || !cloudConfigReady()) {
+    return;
+  }
+  if (state.apiSession?.nodeId === nodeId) {
+    return;
+  }
+  if (state.cloudAutoNode === nodeId) {
+    return;
+  }
+  state.cloudAutoNode = nodeId;
+  void connectCloud({ manual: false });
+}
+
+function forgetCloudToken() {
+  if (!state.apiSession) {
+    toast('No hay token guardado.');
+    return;
+  }
+  if (!window.confirm('¿Olvidar el token de este nodo? Los grupos locales se conservan.')) {
+    return;
+  }
+  clearApiSession();
+  state.apiSession = null;
+  state.remoteNode = null;
+  state.syncStatus = 'idle';
+  state.syncError = '';
+  state.cloudAutoNode = '';
+  api.setToken('');
+  savePreference(
+    NODE_GROUPS_KEY,
+    normalizeGroups(state.nodeGroups),
+  );
+  renderCloud();
+  toast('Token olvidado. Volvé a conectar para enrolar el nodo.');
+}
+
+function scheduleGroupSync(delay = 900) {
+  if (!state.apiSession || !state.apiConfig.url) {
+    return;
+  }
+  if (state.syncTimer) {
+    clearTimeout(state.syncTimer);
+  }
+  state.syncTimer = setTimeout(() => {
+    state.syncTimer = null;
+    void syncGroups({ manual: false });
+  }, delay);
+}
+
+async function syncGroups({ manual = false } = {}) {
+  if (state.syncInFlight) {
+    if (manual) {
+      toast('Ya hay una sincronización en curso.');
+    }
+    return false;
+  }
+  if (!state.apiSession || !state.apiConfig.url) {
+    if (manual) {
+      toast('Configurá y conectá la nube primero.');
+    }
+    return false;
+  }
+  api.setBaseUrl(state.apiConfig.url);
+  api.setToken(state.apiSession.token);
+  state.syncInFlight = true;
+  state.syncStatus = 'syncing';
+  state.syncError = '';
+  renderCloud();
+  const queue = state.groupQueue;
+  try {
+    const result = await api.sync({
+      sinceRevision: state.syncRevision,
+      ops: queue,
+    });
+    state.syncRevision = Number(result.revision) || state.syncRevision;
+    state.groupQueue = removeAppliedOps(queue, result);
+    saveQueue(state.groupQueue);
+    state.remoteNode = result.node || state.remoteNode;
+    if (result.node?.status === 'approved') {
+      const merged = mergeSnapshot(state.nodeGroups, result, state.groupQueue);
+      state.nodeGroups = merged.groups;
+      state.invitations = merged.invitations;
+      state.pendingNodes = merged.pendingNodes;
+      state.fleetNodes = merged.nodes;
+      persistNodeGroups();
+      ensureNodeView();
+    } else {
+      state.invitations = [];
+      state.pendingNodes = [];
+      state.fleetNodes = [];
+    }
+    state.apiSession = {
+      ...state.apiSession,
+      revision: state.syncRevision,
+      savedAt: new Date().toISOString(),
+    };
+    saveApiSession(state.apiSession);
+    state.syncStatus = 'ok';
+    state.lastSyncAt = new Date().toISOString();
+    if (result.errors?.length) {
+      state.syncError = result.errors[0].message || '';
+    }
+    renderGroups(ble.snapshot(), { force: true });
+    renderInvitations();
+    renderAdminNodes();
+    renderNodeViewControls();
+    if (manual) {
+      toast(
+        state.remoteNode?.status === 'approved'
+          ? 'Grupos sincronizados.'
+          : 'Nodo pendiente de aprobación.',
+      );
+    }
+    return true;
+  } catch (error) {
+    state.syncStatus = 'error';
+    state.syncError = error?.message || 'No se pudo sincronizar.';
+    if (error?.status === 401) {
+      clearApiSession();
+      state.apiSession = null;
+      state.cloudAutoNode = '';
+      api.setToken('');
+    }
+    if (manual || error?.status === 401) {
+      toast(state.syncError);
+    }
+    return false;
+  } finally {
+    state.syncInFlight = false;
+    renderCloud();
+  }
+}
+
+function queueCloudOperation(update, message) {
+  try {
+    state.groupQueue = update(state.groupQueue);
+    saveQueue(state.groupQueue);
+    scheduleGroupSync();
+    if (message) {
+      toast(message);
+    }
+    renderCloud();
+  } catch (error) {
+    toast(error?.message || 'No se pudo guardar el cambio.');
+  }
+}
+
+function renderInvitations() {
+  const card = $('invitationsCard');
+  const list = $('invitationsList');
+  if (!card || !list) {
+    return;
+  }
+  const invitations = Array.isArray(state.invitations) ? state.invitations : [];
+  card.hidden = invitations.length === 0;
+  setBadge(
+    $('invitationsBadge'),
+    String(invitations.length),
+    invitations.length > 0 ? 'warn' : 'muted',
+  );
+  $('invitationsSummary').textContent =
+    invitations.length > 0
+      ? `${invitations.length} invitación${invitations.length === 1 ? '' : 'es'} pendiente${invitations.length === 1 ? '' : 's'}.`
+      : 'Sin invitaciones pendientes.';
+  clear(list);
+  for (const invitation of invitations) {
+    const row = document.createElement('div');
+    row.className = 'group-item';
+    const copy = document.createElement('div');
+    copy.className = 'group-copy';
+    const title = document.createElement('div');
+    title.className = 'group-title';
+    title.textContent = invitation.groupName;
+    const meta = document.createElement('p');
+    meta.className = 'group-meta';
+    meta.textContent = `de ${nodeLabel(invitation.ownerNodeId)} · invitó ${nodeLabel(invitation.invitedBy)}`;
+    copy.append(title, meta);
+    const actions = document.createElement('div');
+    actions.className = 'group-actions';
+    const accept = document.createElement('button');
+    accept.type = 'button';
+    accept.className = 'btn btn-small btn-primary';
+    accept.textContent = 'Aceptar';
+    accept.addEventListener('click', () =>
+      respondInvitation(invitation.groupId, MEMBER_ACCEPTED),
+    );
+    const reject = document.createElement('button');
+    reject.type = 'button';
+    reject.className = 'btn btn-small';
+    reject.textContent = 'Rechazar';
+    reject.addEventListener('click', () =>
+      respondInvitation(invitation.groupId, MEMBER_REJECTED),
+    );
+    actions.append(accept, reject);
+    row.append(copy, actions);
+    list.append(row);
+  }
+}
+
+function respondInvitation(groupId, status) {
+  queueCloudOperation(
+    (queue) => queueGroupRespond(queue, groupId, status),
+    status === MEMBER_ACCEPTED ? 'Invitación aceptada.' : 'Invitación rechazada.',
+  );
+}
+
+function renderAdminNodes() {
+  const card = $('adminCard');
+  const pendingList = $('pendingNodesList');
+  const nodesList = $('adminNodesList');
+  if (!card || !pendingList || !nodesList) {
+    return;
+  }
+  const show = Boolean(state.apiSession) && isCloudApprover();
+  card.hidden = !show;
+  if (!show) {
+    return;
+  }
+  const pending = Array.isArray(state.pendingNodes) ? state.pendingNodes : [];
+  const ownId = currentOwnNodeId();
+  setBadge(
+    $('adminBadge'),
+    String(pending.length),
+    pending.length > 0 ? 'warn' : 'muted',
+  );
+  $('adminSummary').textContent =
+    pending.length > 0
+      ? `${pending.length} nodo${pending.length === 1 ? '' : 's'} esperando aprobación.`
+      : 'Sin nodos pendientes.';
+  clear(pendingList);
+  for (const node of pending) {
+    const row = document.createElement('div');
+    row.className = 'group-item';
+    const copy = document.createElement('div');
+    copy.className = 'group-copy';
+    const title = document.createElement('div');
+    title.className = 'group-title';
+    title.textContent = nodeLabelWithId(node.id);
+    const meta = document.createElement('p');
+    meta.className = 'group-meta';
+    meta.textContent = `LM-${node.id} · ${node.role}`;
+    copy.append(title, meta);
+    const actions = document.createElement('div');
+    actions.className = 'group-actions';
+    const approve = document.createElement('button');
+    approve.type = 'button';
+    approve.className = 'btn btn-small btn-primary';
+    approve.textContent = 'Aprobar';
+    approve.addEventListener('click', () => adminNodeAction(node.id, 'approve'));
+    const reject = document.createElement('button');
+    reject.type = 'button';
+    reject.className = 'btn btn-small';
+    reject.textContent = 'Rechazar';
+    reject.addEventListener('click', () => adminNodeAction(node.id, 'reject'));
+    actions.append(approve, reject);
+    row.append(copy, actions);
+    pendingList.append(row);
+  }
+  clear(nodesList);
+  if (!isCloudSuperAdmin()) {
+    return;
+  }
+  const nodes = (state.fleetNodes || []).filter((node) => node.id !== ownId);
+  for (const node of nodes) {
+    const row = document.createElement('div');
+    row.className = 'group-item';
+    const copy = document.createElement('div');
+    copy.className = 'group-copy';
+    const title = document.createElement('div');
+    title.className = 'group-title';
+    title.textContent = nodeLabelWithId(node.id);
+    const meta = document.createElement('p');
+    meta.className = 'group-meta';
+    meta.textContent = `${node.status} · ${node.role}`;
+    copy.append(title, meta);
+    const actions = document.createElement('div');
+    actions.className = 'group-actions';
+    if (node.status === 'approved' && node.role !== 'super_admin') {
+      const roleBtn = document.createElement('button');
+      roleBtn.type = 'button';
+      roleBtn.className = 'btn btn-small';
+      roleBtn.textContent = node.role === 'approver' ? 'Quitar aprobador' : 'Hacer aprobador';
+      roleBtn.addEventListener('click', () =>
+        adminNodeAction(
+          node.id,
+          'role',
+          node.role === 'approver' ? 'member' : 'approver',
+        ),
+      );
+      const superBtn = document.createElement('button');
+      superBtn.type = 'button';
+      superBtn.className = 'btn btn-small btn-danger';
+      superBtn.textContent = 'Super admin';
+      superBtn.addEventListener('click', () => {
+        if (
+          window.confirm(
+            `¿Transferir super admin a ${nodeLabelWithId(node.id)}?`,
+          )
+        ) {
+          adminNodeAction(node.id, 'role', 'super_admin');
+        }
+      });
+      actions.append(roleBtn, superBtn);
+    }
+    if (actions.childElementCount > 0) {
+      row.append(copy, actions);
+      nodesList.append(row);
+    }
+  }
+}
+
+async function adminNodeAction(nodeId, action, role = '') {
+  if (!state.apiSession) {
+    toast('Conectá la nube primero.');
+    return;
+  }
+  api.setBaseUrl(state.apiConfig.url);
+  api.setToken(state.apiSession.token);
+  try {
+    if (action === 'approve') {
+      await api.approveNode(nodeId);
+    } else if (action === 'reject') {
+      await api.rejectNode(nodeId);
+    } else if (action === 'role') {
+      await api.setNodeRole(nodeId, role);
+    }
+    await syncGroups({ manual: true });
+  } catch (error) {
+    toast(error?.message || 'No se pudo completar la acción.');
+  }
+}
+
+function inviteNodeToGroup(groupId) {
+  const group = findGroup(state.nodeGroups, groupId);
+  if (!group) {
+    return;
+  }
+  const ownId = currentOwnNodeId();
+  if (!canInviteToGroup(group, ownId, isCloudSuperAdmin())) {
+    toast('No tenés permiso para invitar a este grupo.');
+    return;
+  }
+  const nodeId = normalizeNodeId(
+    window.prompt('ID del nodo a invitar (ej. A608):') || '',
+  );
+  if (!nodeId) {
+    return;
+  }
+  if (group.nodeIds.includes(nodeId)) {
+    toast('Ese nodo ya está en el grupo.');
+    return;
+  }
+  if (group.nodeIds.length >= MAX_GROUP_MEMBERS) {
+    toast(`Máximo ${MAX_GROUP_MEMBERS} nodos por grupo.`);
+    return;
+  }
+  queueCloudOperation(
+    (queue) => queueGroupInvite(queue, groupId, nodeId),
+    `Invitación enviada a ${nodeLabel(nodeId)}.`,
+  );
 }
 
 function sosTargetPosition(entry) {
@@ -3054,6 +3956,9 @@ function onNetworkStatusChange() {
     state.mapTileErrors = 0;
     state.mapTileState = 'loading';
     state.onlineLayer.redraw();
+  }
+  if (navigator.onLine && state.apiSession) {
+    scheduleGroupSync(600);
   }
   updateMapAttributionText();
 }
@@ -4804,7 +5709,7 @@ function registerServiceWorker() {
     return;
   }
   navigator.serviceWorker
-    .register('./service-worker.js?v=34', { updateViaCache: 'none' })
+    .register('./service-worker.js?v=36', { updateViaCache: 'none' })
     .catch(() => {});
 }
 

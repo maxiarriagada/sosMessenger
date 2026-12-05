@@ -12,7 +12,7 @@
     <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="./icons/icon-180.png">
     <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
-    <link rel="stylesheet" href="./styles.css?v=34">
+    <link rel="stylesheet" href="./styles.css?v=36">
     <title>LoRa Messenger</title>
   </head>
   <body>
@@ -161,6 +161,57 @@
             </div>
           </article>
 
+          <article class="card" id="cloudCard">
+            <div class="card-head">
+              <div>
+                <h2>Nube de grupos</h2>
+                <p id="cloudStatus" class="muted small">Sin configurar</p>
+              </div>
+              <span id="cloudBadge" class="badge badge-muted">OFF</span>
+            </div>
+            <label class="field">
+              <span>URL del servidor</span>
+              <input id="cloudUrlInput" type="url" maxlength="128" autocomplete="off" placeholder="https://mi-flota.duckdns.org">
+            </label>
+            <label class="field">
+              <span>Código de flota</span>
+              <input id="cloudFleetCodeInput" type="password" maxlength="64" autocomplete="off">
+            </label>
+            <label class="field">
+              <span>Secreto de este nodo</span>
+              <input id="cloudSecretInput" type="password" maxlength="64" autocomplete="off">
+            </label>
+            <p id="cloudHint" class="muted small">Conectá el nodo por BLE para enrolarlo y sincronizar grupos.</p>
+            <div class="button-row">
+              <button id="cloudConnectBtn" class="btn btn-primary" type="button">Conectar</button>
+              <button id="cloudSyncBtn" class="btn" type="button">Sincronizar</button>
+              <button id="cloudForgetBtn" class="btn btn-danger" type="button">Olvidar token</button>
+            </div>
+          </article>
+
+          <article class="card" id="nodeCloudCard">
+            <div class="card-head">
+              <div>
+                <h2>Nodo en la nube</h2>
+                <p id="nodeCloudStatus" class="muted small">Sin estado del nodo</p>
+              </div>
+              <span id="nodeCloudBadge" class="badge badge-muted">OFF</span>
+            </div>
+            <label class="field">
+              <span>WiFi del nodo (SSID)</span>
+              <input id="nodeWifiSsidInput" type="text" maxlength="32" autocomplete="off" placeholder="Mi red WiFi">
+            </label>
+            <label class="field">
+              <span>Clave WiFi del nodo</span>
+              <input id="nodeWifiPassInput" type="password" maxlength="64" autocomplete="off">
+            </label>
+            <p id="nodeCloudHint" class="muted small">Conectá el nodo por BLE. El nodo usa la URL, flota y secreto de la tarjeta anterior. Configurá el router en canal 1 para no cortar ESP-NOW.</p>
+            <div class="button-row">
+              <button id="nodeCloudConfigBtn" class="btn btn-primary" type="button">Configurar nodo</button>
+              <button id="nodeCloudClearBtn" class="btn btn-danger" type="button">Borrar config del nodo</button>
+            </div>
+          </article>
+
           <article class="card" id="vesselTripCard">
             <div class="card-head">
               <div>
@@ -200,6 +251,29 @@
               <button id="groupCreateBtn" class="btn btn-primary" type="button">Crear</button>
             </div>
             <div id="groupsList" class="stack"></div>
+          </article>
+
+          <article class="card" id="invitationsCard" hidden>
+            <div class="card-head">
+              <div>
+                <h2>Invitaciones</h2>
+                <p class="muted small" id="invitationsSummary">Sin invitaciones pendientes.</p>
+              </div>
+              <span id="invitationsBadge" class="badge badge-muted">0</span>
+            </div>
+            <div id="invitationsList" class="stack"></div>
+          </article>
+
+          <article class="card" id="adminCard" hidden>
+            <div class="card-head">
+              <div>
+                <h2>Administración de nodos</h2>
+                <p class="muted small" id="adminSummary">Sin nodos pendientes.</p>
+              </div>
+              <span id="adminBadge" class="badge badge-muted">0</span>
+            </div>
+            <div id="pendingNodesList" class="stack"></div>
+            <div id="adminNodesList" class="stack"></div>
           </article>
 
           <article class="card">
@@ -480,7 +554,7 @@
       </div>
     </dialog>
     <script src="./vendor/leaflet/leaflet.js"></script>
-    <script src="./vendor/protomaps-leaflet/protomaps-leaflet.js?v=34"></script>
-    <script type="module" src="./app.js?v=34"></script>
+    <script src="./vendor/protomaps-leaflet/protomaps-leaflet.js?v=36"></script>
+    <script type="module" src="./app.js?v=36"></script>
   </body>
 </html>

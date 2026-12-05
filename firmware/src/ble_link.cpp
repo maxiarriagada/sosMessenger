@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "ble_protocol.h"
+#include "net_sync.h"
 #include "node_identity.h"
 #include "radio_link.h"
 
@@ -23,15 +24,26 @@ NimBLECharacteristic *g_textRx = nullptr;
 NimBLECharacteristic *g_textTx = nullptr;
 NimBLECharacteristic *g_nameRx = nullptr;
 NimBLECharacteristic *g_nameTx = nullptr;
+NimBLECharacteristic *g_cloudConfigRx = nullptr;
+NimBLECharacteristic *g_cloudStatus = nullptr;
 bool g_bleReady = false;
 volatile bool g_connected = false;
 volatile bool g_peerSubscribed = false;
 volatile bool g_statusSubscribed = false;
 volatile bool g_textSubscribed = false;
 volatile bool g_nameSubscribed = false;
+volatile bool g_cloudStatusSubscribed = false;
 uint32_t g_lastStatusAt = 0;
 uint32_t g_lastPeerAt = 0;
 uint32_t g_lastNameAt = 0;
+uint32_t g_lastCloudAt = 0;
+
+uint8_t g_cloudConfigBuffer[LM_CLOUD_CONFIG_JSON_MAX + 1];
+uint16_t g_cloudTransferId = 0;
+uint8_t g_cloudChunkCount = 0;
+uint8_t g_cloudChunkNext = 0;
+size_t g_cloudTotalLength = 0;
+bool g_cloudTransferActive = false;
 
 void buildStatus(BleStatusPacket &status) {
   memset(&status, 0, sizeof(status));
@@ -57,6 +69,55 @@ void buildStatus(BleStatusPacket &status) {
 
   RadioPeerEntry peers[LM_NODE_MAX];
   status.peerCount = (uint8_t)radioCopyPeers(peers, LM_NODE_MAX);
+}
+
+void buildCloudStatus(BleCloudStatusPacket &packet) {
+  memset(&packet, 0, sizeof(packet));
+
+  CloudStatus status;
+  cloudCopyStatus(status);
+
+  packet.magic = LM_BLE_MAGIC;
+  packet.version = LM_BLE_VERSION;
+  packet.type = LM_BLE_TYPE_CLOUD_STATUS;
+  strncpy(packet.nodeId, radioNodeId(), sizeof(packet.nodeId) - 1);
+  if (status.wifiConfigured) {
+    packet.flags |= LM_BLE_CLOUD_FLAG_WIFI_CONFIGURED;
+  }
+  if (status.apiConfigured) {
+    packet.flags |= LM_BLE_CLOUD_FLAG_API_CONFIGURED;
+  }
+  if (status.wifiConnected) {
+    packet.flags |= LM_BLE_CLOUD_FLAG_WIFI_CONNECTED;
+  }
+  packet.wifiState = status.wifiState;
+  packet.cloudState = status.cloudState;
+  packet.nodeStatus = status.nodeStatus;
+  packet.nodeRole = status.nodeRole;
+  packet.invitations = status.invitations;
+  packet.groups = status.groups;
+  packet.revision = status.revision;
+  packet.lastSyncAgeS = status.lastSyncAgeS;
+  strncpy(packet.error, status.error, sizeof(packet.error) - 1);
+}
+
+void updateCloudStatusValue() {
+  if (g_cloudStatus == nullptr) {
+    return;
+  }
+  BleCloudStatusPacket packet;
+  buildCloudStatus(packet);
+  g_cloudStatus->setValue(reinterpret_cast<const uint8_t *>(&packet),
+                          sizeof(packet));
+}
+
+void resetCloudTransfer() {
+  g_cloudTransferActive = false;
+  g_cloudChunkNext = 0;
+  g_cloudChunkCount = 0;
+  g_cloudTotalLength = 0;
+  g_cloudTransferId = 0;
+  g_cloudConfigBuffer[0] = '\0';
 }
 
 void buildPeerSnapshot(RadioPeerSnapshot &snapshot) {
@@ -193,6 +254,8 @@ class ServerCallbacks : public NimBLEServerCallbacks {
     g_lastStatusAt = millis() - LM_BLE_STATUS_INTERVAL_MS;
     g_lastPeerAt = millis() - LM_BLE_PEER_INTERVAL_MS;
     g_lastNameAt = millis() - LM_BLE_NAME_INTERVAL_MS;
+    g_lastCloudAt = millis() - LM_BLE_CLOUD_INTERVAL_MS;
+    resetCloudTransfer();
     Serial.printf("[ble] central connected: %s\n",
                   connInfo.toString().c_str());
   }
@@ -203,6 +266,8 @@ class ServerCallbacks : public NimBLEServerCallbacks {
     g_statusSubscribed = false;
     g_textSubscribed = false;
     g_nameSubscribed = false;
+    g_cloudStatusSubscribed = false;
+    resetCloudTransfer();
     Serial.printf("[ble] central disconnected reason=%d\n", reason);
     NimBLEDevice::startAdvertising();
   }
@@ -311,6 +376,88 @@ class NameTxCallbacks : public NimBLECharacteristicCallbacks {
   }
 };
 
+class CloudConfigCallbacks : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic *characteristic,
+               NimBLEConnInfo &) override {
+    const NimBLEAttValue value = characteristic->getValue();
+    if (value.length() < sizeof(BleCloudConfigChunk)) {
+      return;
+    }
+
+    BleCloudConfigChunk packet;
+    memcpy(&packet, value.data(), sizeof(packet));
+    if (packet.magic != LM_BLE_MAGIC || packet.version != LM_BLE_VERSION ||
+        packet.type != LM_BLE_TYPE_CLOUD_CONFIG) {
+      return;
+    }
+
+    if (packet.totalLen == 0 || packet.totalLen > LM_CLOUD_CONFIG_JSON_MAX ||
+        packet.count == 0 || packet.index >= packet.count) {
+      resetCloudTransfer();
+      return;
+    }
+
+    const size_t expectedCount =
+        (packet.totalLen + LM_BLE_CLOUD_CONFIG_CHUNK - 1) /
+        LM_BLE_CLOUD_CONFIG_CHUNK;
+    if (packet.count != expectedCount) {
+      resetCloudTransfer();
+      return;
+    }
+
+    if (packet.index == 0) {
+      resetCloudTransfer();
+      g_cloudTransferId = packet.transferId;
+      g_cloudChunkCount = packet.count;
+      g_cloudTotalLength = packet.totalLen;
+      g_cloudTransferActive = true;
+    } else if (!g_cloudTransferActive ||
+               packet.transferId != g_cloudTransferId ||
+               packet.count != g_cloudChunkCount ||
+               packet.totalLen != g_cloudTotalLength ||
+               packet.index != g_cloudChunkNext) {
+      resetCloudTransfer();
+      return;
+    }
+
+    const size_t offset = (size_t)packet.index * LM_BLE_CLOUD_CONFIG_CHUNK;
+    size_t needed = g_cloudTotalLength - offset;
+    if (needed > LM_BLE_CLOUD_CONFIG_CHUNK) {
+      needed = LM_BLE_CLOUD_CONFIG_CHUNK;
+    }
+    memcpy(g_cloudConfigBuffer + offset, packet.data, needed);
+    g_cloudChunkNext++;
+
+    if (g_cloudChunkNext == g_cloudChunkCount) {
+      g_cloudConfigBuffer[g_cloudTotalLength] = '\0';
+      if (!cloudQueueConfigJson(
+              reinterpret_cast<const char *>(g_cloudConfigBuffer),
+              g_cloudTotalLength)) {
+        Serial.println("[ble] cloud config queue failed");
+      }
+      resetCloudTransfer();
+    }
+  }
+};
+
+class CloudStatusCallbacks : public NimBLECharacteristicCallbacks {
+  void onRead(NimBLECharacteristic *characteristic,
+              NimBLEConnInfo &) override {
+    BleCloudStatusPacket packet;
+    buildCloudStatus(packet);
+    characteristic->setValue(reinterpret_cast<const uint8_t *>(&packet),
+                             sizeof(packet));
+  }
+
+  void onSubscribe(NimBLECharacteristic *, NimBLEConnInfo &,
+                   uint16_t subValue) override {
+    g_cloudStatusSubscribed = subValue != 0;
+    if (g_cloudStatusSubscribed) {
+      g_lastCloudAt = millis() - LM_BLE_CLOUD_INTERVAL_MS;
+    }
+  }
+};
+
 class PeerCallbacks : public NimBLECharacteristicCallbacks {
   void onSubscribe(NimBLECharacteristic *, NimBLEConnInfo &,
                    uint16_t subValue) override {
@@ -387,6 +534,16 @@ void bleBegin() {
                                            NIMBLE_PROPERTY::NOTIFY);
   g_nameTx->setCallbacks(new NameTxCallbacks());
 
+  g_cloudConfigRx = service->createCharacteristic(
+      LM_BLE_CLOUD_CONFIG_RX_UUID, NIMBLE_PROPERTY::WRITE);
+  g_cloudConfigRx->setCallbacks(new CloudConfigCallbacks());
+
+  g_cloudStatus = service->createCharacteristic(
+      LM_BLE_CLOUD_STATUS_UUID,
+      NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
+  g_cloudStatus->setCallbacks(new CloudStatusCallbacks());
+  updateCloudStatusValue();
+
   NimBLEAdvertising *advertising = NimBLEDevice::getAdvertising();
   advertising->addServiceUUID(service->getUUID());
   advertising->setName(deviceName);
@@ -397,6 +554,7 @@ void bleBegin() {
   g_lastStatusAt = now - LM_BLE_STATUS_INTERVAL_MS;
   g_lastPeerAt = now - LM_BLE_PEER_INTERVAL_MS;
   g_lastNameAt = now - LM_BLE_NAME_INTERVAL_MS;
+  g_lastCloudAt = now - LM_BLE_CLOUD_INTERVAL_MS;
   g_bleReady = true;
 
   Serial.printf("[ble] advertising name=%s mtu=%d\n", deviceName, LM_BLE_MTU);
@@ -431,6 +589,14 @@ void bleLoop() {
     g_lastNameAt = now;
     if (g_nameSubscribed) {
       notifyNameEntries();
+    }
+  }
+
+  if ((uint32_t)(now - g_lastCloudAt) >= LM_BLE_CLOUD_INTERVAL_MS) {
+    g_lastCloudAt = now;
+    updateCloudStatusValue();
+    if (g_cloudStatusSubscribed) {
+      g_cloudStatus->notify();
     }
   }
 
