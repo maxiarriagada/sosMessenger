@@ -322,3 +322,117 @@ test('código de flota y secreto de nodo', async (t) => {
   });
   assert.equal(noToken.statusCode, 401);
 });
+
+test('telemetría: posiciones y mensajes relayados', async (t) => {
+  const { app } = await setup(t);
+  const admin = await enroll(app, 'AAA111');
+  const node = await enroll(app, 'BBB222');
+  assert.equal(node.body.node.status, 'pending');
+
+  const pendingTelemetry = await app.inject({
+    method: 'POST',
+    url: '/v1/telemetry',
+    headers: { authorization: `Bearer ${node.body.token}` },
+    payload: { positions: [{ id: 'BBB222', hasFix: true, lat: 1, lon: 2 }] },
+  });
+  assert.equal(pendingTelemetry.statusCode, 403);
+
+  await adminPost(app, admin.body.token, '/v1/admin/nodes/BBB222/approve');
+
+  const posted = await app.inject({
+    method: 'POST',
+    url: '/v1/telemetry',
+    headers: { authorization: `Bearer ${node.body.token}` },
+    payload: {
+      positions: [
+        {
+          id: 'BBB222',
+          hasFix: true,
+          lat: -34.6,
+          lon: -58.4,
+          accuracy: 4,
+          altitudeM: 20,
+          satellites: 8,
+          gpsSource: 2,
+          fixAgeMs: 1500,
+          rssi: -60,
+          bootId: 2,
+          seq: 10,
+        },
+        {
+          id: 'CCC333',
+          hasFix: false,
+          satellites: 0,
+          bootId: 1,
+          seq: 3,
+        },
+      ],
+      messages: [
+        {
+          from: 'CCC333',
+          to: '*',
+          msgId: 123,
+          fromBootId: 1,
+          text: 'hola flota',
+          sentAt: 1700000000,
+        },
+        {
+          from: 'CCC333',
+          to: '*',
+          msgId: 123,
+          fromBootId: 1,
+          text: 'duplicado',
+        },
+        { from: 'CCC333', to: 'BBB222', msgId: 124, fromBootId: 1, text: '' },
+      ],
+    },
+  });
+  assert.equal(posted.statusCode, 200);
+  assert.deepEqual(posted.json(), { positions: 2, messages: 1 });
+
+  const positions = await app.inject({
+    method: 'GET',
+    url: '/v1/admin/positions',
+    headers: { authorization: `Bearer ${admin.body.token}` },
+  });
+  assert.equal(positions.statusCode, 200);
+  const rows = positions.json().positions;
+  assert.equal(rows.length, 2);
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  assert.equal(byId.get('BBB222').hasFix, true);
+  assert.equal(byId.get('BBB222').uplinkNodeId, 'BBB222');
+  assert.equal(byId.get('CCC333').hasFix, false);
+  assert.equal(byId.get('CCC333').lat, null);
+
+  const messages = await app.inject({
+    method: 'GET',
+    url: '/v1/admin/messages',
+    headers: { authorization: `Bearer ${admin.body.token}` },
+  });
+  assert.equal(messages.statusCode, 200);
+  const messageRows = messages.json().messages;
+  assert.equal(messageRows.length, 1);
+  assert.equal(messageRows[0].text, 'hola flota');
+  assert.equal(messageRows[0].to, '*');
+
+  const forbidden = await app.inject({
+    method: 'GET',
+    url: '/v1/admin/positions',
+    headers: { authorization: `Bearer ${node.body.token}` },
+  });
+  assert.equal(forbidden.statusCode, 403);
+
+  const tooMany = await app.inject({
+    method: 'POST',
+    url: '/v1/telemetry',
+    headers: { authorization: `Bearer ${node.body.token}` },
+    payload: {
+      positions: Array.from({ length: 65 }, (_, index) => ({
+        id: 'BBB222',
+        seq: index,
+      })),
+    },
+  });
+  assert.equal(tooMany.statusCode, 413);
+});
+

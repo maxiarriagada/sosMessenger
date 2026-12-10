@@ -57,6 +57,7 @@ import {
   saveApiConfig,
   saveApiSession,
 } from './lm_api.js';
+import { LmUplink } from './lm_uplink.js';
 import {
   loadQueue,
   mergeSnapshot,
@@ -618,6 +619,7 @@ function loadNodeView(groups) {
 const initialNodeGroups = loadNodeGroups();
 const ble = new LmBle();
 const chat = new LmChatStore();
+const uplink = new LmUplink();
 const isIos =
   /iPad|iPhone|iPod/.test(navigator.userAgent) ||
   (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -694,6 +696,8 @@ const state = {
   syncRevision: Number(loadApiSession()?.revision) || 0,
   lastSyncAt: null,
   syncTimer: null,
+  uplinkTimer: null,
+  uplinkInFlight: false,
   invitations: [],
   pendingNodes: [],
   fleetNodes: [],
@@ -922,6 +926,21 @@ function onBleState(snapshot) {
   if (snapshot.connected && state.apiSession) {
     scheduleGroupSync(1200);
   }
+  if (state.apiSession) {
+    let captured = false;
+    if (snapshot.status) {
+      captured = uplink.addStatus(snapshot.status) || captured;
+    }
+    if (snapshot.peers?.length) {
+      captured = uplink.addPeers(snapshot.peers) > 0 || captured;
+    }
+    if (captured) {
+      uplink.save();
+    }
+    if (uplink.pending > 0) {
+      scheduleUplink(snapshot.connected ? 8000 : 20000);
+    }
+  }
   flushPending();
 }
 
@@ -937,6 +956,10 @@ function onIncomingText(event) {
   chat.addIncoming(message);
   if (chat.count === before) {
     return;
+  }
+  if (state.apiSession && uplink.addMessage(message)) {
+    uplink.save();
+    scheduleUplink(6000);
   }
   const viewingChat = state.tab === 'chat' && !document.hidden;
   if (!viewingChat) {
@@ -2831,6 +2854,7 @@ async function connectCloud({ manual = false } = {}) {
       uploadLocalGroups();
     }
     await syncGroups({ manual });
+    scheduleUplink(1000);
     return true;
   } catch (error) {
     state.syncStatus = 'error';
@@ -2895,6 +2919,45 @@ function scheduleGroupSync(delay = 900) {
     state.syncTimer = null;
     void syncGroups({ manual: false });
   }, delay);
+}
+
+function scheduleUplink(delay = 15000) {
+  if (!state.apiSession || !state.apiConfig.url) {
+    return;
+  }
+  if (state.uplinkTimer) {
+    return;
+  }
+  state.uplinkTimer = setTimeout(() => {
+    state.uplinkTimer = null;
+    void flushUplink();
+  }, delay);
+}
+
+async function flushUplink() {
+  if (state.uplinkInFlight) {
+    return false;
+  }
+  if (!state.apiSession || !state.apiConfig.url) {
+    return false;
+  }
+  if (uplink.pending === 0) {
+    return false;
+  }
+  api.setBaseUrl(state.apiConfig.url);
+  api.setToken(state.apiSession.token);
+  state.uplinkInFlight = true;
+  try {
+    await uplink.flush(api);
+    if (uplink.pending > 0) {
+      scheduleUplink(2000);
+    }
+    return true;
+  } catch (_) {
+    return false;
+  } finally {
+    state.uplinkInFlight = false;
+  }
 }
 
 async function syncGroups({ manual = false } = {}) {
@@ -5123,6 +5186,10 @@ async function queueText(text, options) {
     broadcast,
   };
   chat.addOutgoing(packet, LM_CHAT_STATUS.pending);
+  if (state.apiSession && uplink.addMessage(packet)) {
+    uplink.save();
+    scheduleUplink(8000);
+  }
   if (!ble.connected || !ble.status) {
     toast(offlineMessage || 'Mensaje guardado; se enviará al reconectar el nodo original');
     return packet;

@@ -30,7 +30,7 @@ export const LM_BLE_CLOUD_FLAG_API_CONFIGURED = 0x02;
 export const LM_BLE_CLOUD_FLAG_WIFI_CONNECTED = 0x04;
 
 export const LM_RADIO_MAGIC = 0x4c4d;
-export const LM_RADIO_VERSION = 2;
+export const LM_RADIO_VERSION = 3;
 export const LM_RADIO_TYPE_PEER_SNAPSHOT = 2;
 export const LM_RADIO_TYPE_NAME = 5;
 export const LM_NAME_ENTRY_BYTES = 17 + 33 + 61;

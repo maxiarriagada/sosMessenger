@@ -77,10 +77,13 @@
 
 #define LM_TEXT_MAX 180
 #define LM_TEXT_QUEUE 8
-#define LM_TEXT_DEDUPE 16
-#define LM_TEXT_TTL 2
+#define LM_TEXT_DEDUPE 128
+#define LM_TEXT_TTL 3
 #define LM_TEXT_DEDUPE_MS (60UL * 1000UL)
 #define LM_TEXT_MIN_INTERVAL_MS 500UL
+
+// Mesh multi-salto: TTL por defecto para status/nombre/snapshot/ack.
+#define LM_RADIO_TTL_DEFAULT 3
 
 #define LM_BLE_NAME_PREFIX "LM-"
 #define LM_BLE_MTU 247

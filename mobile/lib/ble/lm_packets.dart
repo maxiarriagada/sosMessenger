@@ -16,7 +16,7 @@ const int lmTextPacketBytes = 232;
 const int lmTextAckBytes = 48;
 
 const int lmRadioMagic = 0x4C4D;
-const int lmRadioVersion = 2;
+const int lmRadioVersion = 3;
 const int lmRadioTypePeerSnapshot = 2;
 const int lmNodeMax = 4;
 

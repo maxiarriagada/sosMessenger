@@ -69,10 +69,46 @@ CREATE TABLE IF NOT EXISTS sync_ops (
   PRIMARY KEY (fleet_id, op_id)
 );
 
+CREATE TABLE IF NOT EXISTS node_positions (
+  fleet_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  boot_id INTEGER,
+  seq INTEGER,
+  has_fix INTEGER NOT NULL DEFAULT 0,
+  lat REAL,
+  lon REAL,
+  accuracy REAL,
+  altitude_m INTEGER,
+  satellites INTEGER,
+  gps_source INTEGER,
+  fix_age_ms INTEGER,
+  rssi INTEGER,
+  uplink_node_id TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (fleet_id, node_id)
+);
+
+CREATE TABLE IF NOT EXISTS node_messages (
+  fleet_id TEXT NOT NULL,
+  message_key TEXT NOT NULL,
+  from_node_id TEXT NOT NULL,
+  to_node_id TEXT NOT NULL,
+  boot_id INTEGER,
+  msg_id INTEGER,
+  text TEXT NOT NULL,
+  sent_at TEXT,
+  received_at TEXT NOT NULL,
+  uplink_node_id TEXT NOT NULL,
+  PRIMARY KEY (fleet_id, message_key)
+);
+
 CREATE INDEX IF NOT EXISTS idx_nodes_status ON nodes (fleet_id, status);
 CREATE INDEX IF NOT EXISTS idx_tokens_node ON node_tokens (fleet_id, node_id);
 CREATE INDEX IF NOT EXISTS idx_groups_updated ON groups (fleet_id, updated_at);
 CREATE INDEX IF NOT EXISTS idx_members_node ON group_members (fleet_id, node_id, status);
+CREATE INDEX IF NOT EXISTS idx_positions_updated ON node_positions (fleet_id, updated_at);
+CREATE INDEX IF NOT EXISTS idx_messages_received ON node_messages (fleet_id, received_at);
 `;
 
 function readRows(statement) {

@@ -392,7 +392,7 @@ test('constants match firmware contract', () => {
   assert.equal(LM_BLE_MAGIC, 0x4c42);
   assert.equal(LM_RADIO_MAGIC, 0x4c4d);
   assert.equal(LM_BLE_VERSION, 1);
-  assert.equal(LM_RADIO_VERSION, 2);
+  assert.equal(LM_RADIO_VERSION, 3);
   assert.equal(LM_BLE_TYPE_GPS, 1);
   assert.equal(LM_BLE_TYPE_STATUS, 2);
   assert.equal(LM_BLE_TYPE_TEXT, 3);

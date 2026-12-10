@@ -78,6 +78,21 @@ export async function buildServer({
     return store.sync(ctx, request.body || {});
   });
 
+  app.post('/v1/telemetry', async (request) => {
+    const ctx = store.authenticate(request);
+    return store.ingestTelemetry(ctx, request.body || {});
+  });
+
+  app.get('/v1/admin/positions', async (request) => {
+    const ctx = store.authenticate(request);
+    return { positions: store.listPositions(ctx) };
+  });
+
+  app.get('/v1/admin/messages', async (request) => {
+    const ctx = store.authenticate(request);
+    return { messages: store.listMessages(ctx) };
+  });
+
   app.get('/v1/admin/nodes', async (request) => {
     const ctx = store.authenticate(request);
     return { nodes: store.listNodes(ctx) };

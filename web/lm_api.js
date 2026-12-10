@@ -228,4 +228,19 @@ export class LmApi {
       { method: 'POST', body: { role } },
     );
   }
+
+  async telemetry({ positions = [], messages = [] } = {}) {
+    return this.request('/v1/telemetry', {
+      method: 'POST',
+      body: { positions, messages },
+    });
+  }
+
+  async listPositions() {
+    return this.request('/v1/admin/positions');
+  }
+
+  async listMessages() {
+    return this.request('/v1/admin/messages');
+  }
 }

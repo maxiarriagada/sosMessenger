@@ -173,11 +173,15 @@ void relayText(RadioTextMessage &msg, uint32_t now) {
 }
 
 void relayAck(RadioTextAck &ack, uint32_t now) {
+  if (ack.ttl <= 1) {
+    return;
+  }
   if (alreadySeen(LM_RADIO_TYPE_TEXT_ACK, ack.from, ack.fromBootId, ack.msgId,
                   now)) {
     return;
   }
 
+  ack.ttl--;
   const esp_err_t err = esp_now_send(
       kBroadcastAddress, reinterpret_cast<const uint8_t *>(&ack), sizeof(ack));
   Serial.printf("[text] ack relay from=%s to=%s id=%lu status=%u%s\n", ack.from,
@@ -192,6 +196,7 @@ void sendSnapshot() {
   RadioPeerSnapshot snapshot;
   memset(&snapshot, 0, sizeof(snapshot));
   locationFillRadioSnapshot(snapshot);
+  snapshot.ttl = LM_RADIO_TTL_DEFAULT;
 
   const esp_err_t err = esp_now_send(
       kBroadcastAddress, reinterpret_cast<const uint8_t *>(&snapshot),
@@ -225,6 +230,7 @@ void sendNameRelay() {
   msg.magic = LM_RADIO_MAGIC;
   msg.version = LM_RADIO_VERSION;
   msg.type = LM_RADIO_TYPE_NAME;
+  msg.ttl = LM_RADIO_TTL_DEFAULT;
   msg.entry = entries[g_nameRelayIndex];
   g_nameRelayIndex = (uint8_t)((g_nameRelayIndex + 1) % count);
 
@@ -306,13 +312,13 @@ void radioLoop() {
       continue;
     }
 
-    const RadioNodeMessage &msg = packet.data.node;
+    RadioNodeMessage &msg = packet.data.node;
     String id(msg.id);
     id.trim();
-    Serial.printf("[radio] rx node=%s fix=%u sat=%u rssi=%d src=%s\n",
+    Serial.printf("[radio] rx node=%s fix=%u sat=%u rssi=%d src=%s ttl=%u\n",
                   id.c_str(), (unsigned)msg.hasFix,
                   (unsigned)msg.satellites, (int)packet.rssi,
-                  radioGpsSourceName(msg.gpsSource));
+                  radioGpsSourceName(msg.gpsSource), (unsigned)msg.ttl);
 
     AppLock lock(100);
     if (!lock.locked()) {
@@ -328,6 +334,20 @@ void radioLoop() {
     if (result != LocationResult::Ok) {
       Serial.printf("[radio] node %s rejected: %s\n", id.c_str(),
                     message.c_str());
+      continue;
+    }
+
+    if (msg.ttl > 1 &&
+        !alreadySeen(LM_RADIO_TYPE_NODE_STATUS, id.c_str(), msg.bootId, msg.seq,
+                     now)) {
+      RadioNodeMessage relay = msg;
+      relay.ttl--;
+      const esp_err_t err = esp_now_send(
+          kBroadcastAddress, reinterpret_cast<const uint8_t *>(&relay),
+          sizeof(relay));
+      Serial.printf("[radio] relay node=%s seq=%lu ttl=%u%s\n", id.c_str(),
+                    (unsigned long)relay.seq, (unsigned)relay.ttl,
+                    err == ESP_OK ? "" : " send_failed");
     }
   }
   if ((uint32_t)(now - g_lastSnapshotAt) >= LM_RADIO_SNAPSHOT_INTERVAL_MS) {
@@ -500,6 +520,7 @@ void fillNodeMessage(RadioNodeMessage &msg, uint32_t seq,
   msg.magic = LM_RADIO_MAGIC;
   msg.version = LM_RADIO_VERSION;
   msg.type = LM_RADIO_TYPE_NODE_STATUS;
+  msg.ttl = LM_RADIO_TTL_DEFAULT;
   strncpy(msg.id, g_nodeId, sizeof(msg.id) - 1);
   msg.hasFix = fix.valid ? 1 : 0;
   msg.gpsSource = fix.source;
@@ -548,6 +569,20 @@ bool alreadySeen(uint8_t kind, const char *from, uint16_t bootId,
   return false;
 }
 
+uint32_t hashName(const RadioNameEntry &entry) {
+  uint32_t hash = 2166136261u;
+  const char *parts[2] = {entry.nodeName, entry.vesselName};
+  for (size_t p = 0; p < 2; p++) {
+    for (const char *c = parts[p]; c != nullptr && *c != '\0'; c++) {
+      hash ^= (uint8_t)*c;
+      hash *= 16777619u;
+    }
+    hash ^= 0x1Fu;
+    hash *= 16777619u;
+  }
+  return hash == 0 ? 1u : hash;
+}
+
 void pruneSeen(uint32_t now) {
   for (size_t i = 0; i < LM_TEXT_DEDUPE; i++) {
     if (g_seen[i].used &&
@@ -563,6 +598,7 @@ void sendTextAck(const RadioTextMessage &msg, uint8_t status) {
   ack.magic = LM_RADIO_MAGIC;
   ack.version = LM_RADIO_VERSION;
   ack.type = LM_RADIO_TYPE_TEXT_ACK;
+  ack.ttl = LM_RADIO_TTL_DEFAULT;
   ack.msgId = msg.msgId;
   strncpy(ack.from, g_nodeId, sizeof(ack.from) - 1);
   strncpy(ack.to, msg.from, sizeof(ack.to) - 1);
@@ -585,27 +621,39 @@ void handleIncomingText(const RadioTextMessage &msg, uint32_t now) {
   if (strcmp(msg.from, g_nodeId) == 0) {
     return;
   }
-  if (!broadcast && strcmp(msg.to, g_nodeId) != 0) {
-    return;
-  }
+
+  const bool addressed = broadcast || strcmp(msg.to, g_nodeId) == 0;
 
   if (alreadySeen(LM_RADIO_TYPE_TEXT, msg.from, msg.fromBootId, msg.msgId,
                   now)) {
-    if (!broadcast) {
+    if (addressed && !broadcast) {
       sendTextAck(msg, LM_RADIO_TEXT_ACK_RECEIVED);
     }
     return;
   }
 
-  const bool queued =
-      g_textQueue != nullptr &&
-      xQueueSend(g_textQueue, &msg, 0) == pdTRUE;
-  if (!queued) {
-    Serial.println("[text] BLE text queue full");
+  if (addressed) {
+    const bool queued =
+        g_textQueue != nullptr &&
+        xQueueSend(g_textQueue, &msg, 0) == pdTRUE;
+    if (!queued) {
+      Serial.println("[text] BLE text queue full");
+    }
+    if (!broadcast) {
+      sendTextAck(msg, queued ? LM_RADIO_TEXT_ACK_RECEIVED
+                              : LM_RADIO_TEXT_ACK_ERROR);
+    }
   }
-  if (!broadcast) {
-    sendTextAck(msg, queued ? LM_RADIO_TEXT_ACK_RECEIVED
-                            : LM_RADIO_TEXT_ACK_ERROR);
+
+  if (msg.ttl > 1 && (broadcast || !addressed)) {
+    RadioTextMessage relay = msg;
+    relay.ttl--;
+    const esp_err_t err = esp_now_send(
+        kBroadcastAddress, reinterpret_cast<const uint8_t *>(&relay),
+        sizeof(relay));
+    Serial.printf("[text] relay from=%s to=%s id=%lu ttl=%u%s\n", relay.from,
+                  relay.to, (unsigned long)relay.msgId, (unsigned)relay.ttl,
+                  err == ESP_OK ? "" : " send_failed");
   }
 
   Serial.printf("[text] rx from=%s to=%s id=%lu len=%u%s\n", msg.from, msg.to,
@@ -614,22 +662,38 @@ void handleIncomingText(const RadioTextMessage &msg, uint32_t now) {
 }
 
 void handleIncomingAck(const RadioTextAck &ack, uint32_t now) {
-  if (strcmp(ack.to, g_nodeId) != 0) {
+  if (strcmp(ack.from, g_nodeId) == 0) {
     return;
   }
+
+  const bool addressed = strcmp(ack.to, g_nodeId) == 0;
+
   if (alreadySeen(LM_RADIO_TYPE_TEXT_ACK, ack.from, ack.fromBootId, ack.msgId,
                   now)) {
     return;
   }
 
-  const bool queued =
-      g_textAckQueue != nullptr &&
-      xQueueSend(g_textAckQueue, &ack, 0) == pdTRUE;
-  if (!queued) {
-    Serial.println("[text] BLE ack queue full");
+  if (addressed) {
+    const bool queued =
+        g_textAckQueue != nullptr &&
+        xQueueSend(g_textAckQueue, &ack, 0) == pdTRUE;
+    if (!queued) {
+      Serial.println("[text] BLE ack queue full");
+    }
+    Serial.printf("[text] ack rx from=%s id=%lu status=%u\n", ack.from,
+                  (unsigned long)ack.msgId, (unsigned)ack.status);
   }
-  Serial.printf("[text] ack rx from=%s id=%lu status=%u\n", ack.from,
-                (unsigned long)ack.msgId, (unsigned)ack.status);
+
+  if (!addressed && ack.ttl > 1) {
+    RadioTextAck relay = ack;
+    relay.ttl--;
+    const esp_err_t err = esp_now_send(
+        kBroadcastAddress, reinterpret_cast<const uint8_t *>(&relay),
+        sizeof(relay));
+    Serial.printf("[text] ack relay from=%s to=%s id=%lu ttl=%u%s\n",
+                  relay.from, relay.to, (unsigned long)relay.msgId,
+                  (unsigned)relay.ttl, err == ESP_OK ? "" : " send_failed");
+  }
 }
 
 uint32_t effectiveAgeMs(const PeerEntry &peer, uint32_t now) {
@@ -930,13 +994,53 @@ void processRxQueue(uint32_t now) {
     } else if (packet.kind == LM_RADIO_TYPE_TEXT_ACK) {
       handleIncomingAck(packet.data.ack, now);
     } else if (packet.kind == LM_RADIO_TYPE_PEER_SNAPSHOT) {
+      RadioPeerSnapshot &snapshot = packet.data.snapshot;
       g_lastSnapshotAt = now;
       g_snapshotSeen = true;
-      updatePeerFromSnapshot(packet.data.snapshot, now);
+      if (!alreadySeen(LM_RADIO_TYPE_PEER_SNAPSHOT, "hub", 0,
+                       snapshot.hubUptimeS, now)) {
+        updatePeerFromSnapshot(snapshot, now);
+        if (snapshot.ttl > 1) {
+          RadioPeerSnapshot relay = snapshot;
+          relay.ttl--;
+          const esp_err_t err = esp_now_send(
+              kBroadcastAddress, reinterpret_cast<const uint8_t *>(&relay),
+              sizeof(relay));
+          Serial.printf("[radio] snapshot relay nodes=%u ttl=%u%s\n",
+                        (unsigned)relay.count, (unsigned)relay.ttl,
+                        err == ESP_OK ? "" : " send_failed");
+        }
+      }
     } else if (packet.kind == LM_RADIO_TYPE_NAME) {
-      updatePeerName(packet.data.name, now);
+      RadioNameMessage &name = packet.data.name;
+      updatePeerName(name, now);
+      if (strcmp(name.entry.id, g_nodeId) != 0 && name.ttl > 1 &&
+          !alreadySeen(LM_RADIO_TYPE_NAME, name.entry.id, 0,
+                       hashName(name.entry), now)) {
+        RadioNameMessage relay = name;
+        relay.ttl--;
+        const esp_err_t err = esp_now_send(
+            kBroadcastAddress, reinterpret_cast<const uint8_t *>(&relay),
+            sizeof(relay));
+        Serial.printf("[radio] name relay id=%s ttl=%u%s\n", relay.entry.id,
+                      (unsigned)relay.ttl,
+                      err == ESP_OK ? "" : " send_failed");
+      }
     } else if (packet.kind == LM_RADIO_TYPE_NODE_STATUS) {
-      updatePeerFromNodeMessage(packet.data.node, packet.rssi, now);
+      RadioNodeMessage &msg = packet.data.node;
+      updatePeerFromNodeMessage(msg, packet.rssi, now);
+      if (strcmp(msg.id, g_nodeId) != 0 && msg.ttl > 1 &&
+          !alreadySeen(LM_RADIO_TYPE_NODE_STATUS, msg.id, msg.bootId, msg.seq,
+                       now)) {
+        RadioNodeMessage relay = msg;
+        relay.ttl--;
+        const esp_err_t err = esp_now_send(
+            kBroadcastAddress, reinterpret_cast<const uint8_t *>(&relay),
+            sizeof(relay));
+        Serial.printf("[radio] node relay id=%s seq=%lu ttl=%u%s\n", relay.id,
+                      (unsigned long)relay.seq, (unsigned)relay.ttl,
+                      err == ESP_OK ? "" : " send_failed");
+      }
     }
   }
 }
@@ -1012,6 +1116,7 @@ void sendNodeName() {
   msg.magic = LM_RADIO_MAGIC;
   msg.version = LM_RADIO_VERSION;
   msg.type = LM_RADIO_TYPE_NAME;
+  msg.ttl = LM_RADIO_TTL_DEFAULT;
   strncpy(msg.entry.id, g_nodeId, sizeof(msg.entry.id) - 1);
   strncpy(msg.entry.nodeName, nodeIdentityNodeName(),
           sizeof(msg.entry.nodeName) - 1);

@@ -59,6 +59,83 @@ function groupToJson(group, members) {
   };
 }
 
+const BROADCAST_ID = '*';
+
+function clampInt(value, min, max, fallback = 0) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) {
+    return fallback;
+  }
+  return Math.min(max, Math.max(min, Math.trunc(number)));
+}
+
+function normalizeTelemetryPosition(raw, nowIso) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const nodeId = normalizeNodeId(raw.id ?? raw.nodeId);
+  if (!validNodeId(nodeId)) {
+    return null;
+  }
+  const hasFix = raw.hasFix === true || raw.hasFix === 1;
+  const lat = Number(raw.lat);
+  const lon = Number(raw.lon);
+  const fixValid =
+    hasFix &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lon) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lon >= -180 &&
+    lon <= 180;
+  return {
+    nodeId,
+    hasFix: fixValid ? 1 : 0,
+    lat: fixValid ? lat : null,
+    lon: fixValid ? lon : null,
+    accuracy: fixValid ? Math.max(0, Number(raw.accuracy) || 0) : null,
+    altitudeM: fixValid ? clampInt(raw.altitudeM, -20000, 60000, 0) : null,
+    satellites: clampInt(raw.satellites, 0, 255, 0),
+    gpsSource: clampInt(raw.gpsSource, 0, 255, 0),
+    fixAgeMs: clampInt(raw.fixAgeMs, 0, 65535, 0),
+    rssi: clampInt(raw.rssi, -128, 0, 0),
+    bootId: clampInt(raw.bootId, 0, 65535, 0),
+    seq: clampInt(raw.seq, 0, 4294967295, 0),
+    observedAt: nowIso,
+  };
+}
+
+function normalizeTelemetryMessage(raw, nowIso) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const from = normalizeNodeId(raw.from ?? raw.fromNodeId);
+  if (!validNodeId(from)) {
+    return null;
+  }
+  const rawTo = String(raw.to ?? raw.toNodeId ?? '').trim();
+  const to = rawTo === BROADCAST_ID ? BROADCAST_ID : normalizeNodeId(rawTo);
+  if (to !== BROADCAST_ID && !validNodeId(to)) {
+    return null;
+  }
+  const text = String(raw.text ?? '').slice(0, 180);
+  if (text.length === 0) {
+    return null;
+  }
+  const msgId = clampInt(raw.msgId, 0, 4294967295, 0);
+  const bootId = clampInt(raw.fromBootId ?? raw.bootId, 0, 65535, 0);
+  return {
+    key: `${from}:${bootId}:${msgId}`,
+    from,
+    to,
+    msgId,
+    bootId,
+    text,
+    sentAt: raw.sentAt ? String(raw.sentAt).slice(0, 40) : nowIso,
+    receivedAt: nowIso,
+  };
+}
+
 export function createStore({
   db,
   fleetId = 'default',
@@ -683,6 +760,135 @@ export function createStore({
     };
   }
 
+  function ingestTelemetry(ctx, payload = {}) {
+    assertApproved(ctx);
+    const rawPositions = Array.isArray(payload.positions)
+      ? payload.positions
+      : [];
+    const rawMessages = Array.isArray(payload.messages) ? payload.messages : [];
+    if (rawPositions.length > 64) {
+      throw new HttpError(413, 'Demasiadas posiciones.');
+    }
+    if (rawMessages.length > 50) {
+      throw new HttpError(413, 'Demasiados mensajes.');
+    }
+    const now = isoNow();
+    const positions = rawPositions
+      .map((item) => normalizeTelemetryPosition(item, now))
+      .filter(Boolean);
+    const messageMap = new Map();
+    for (const item of rawMessages) {
+      const message = normalizeTelemetryMessage(item, now);
+      if (message && !messageMap.has(message.key)) {
+        messageMap.set(message.key, message);
+      }
+    }
+    const messages = Array.from(messageMap.values());
+
+    db.transaction(() => {
+      for (const position of positions) {
+        db.run(
+          `INSERT OR REPLACE INTO node_positions
+             (fleet_id, node_id, boot_id, seq, has_fix, lat, lon, accuracy,
+              altitude_m, satellites, gps_source, fix_age_ms, rssi,
+              uplink_node_id, observed_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            fleetId,
+            position.nodeId,
+            position.bootId,
+            position.seq,
+            position.hasFix,
+            position.lat,
+            position.lon,
+            position.accuracy,
+            position.altitudeM,
+            position.satellites,
+            position.gpsSource,
+            position.fixAgeMs,
+            position.rssi,
+            ctx.nodeId,
+            position.observedAt,
+            now,
+          ],
+        );
+      }
+      for (const message of messages) {
+        db.run(
+          `INSERT OR IGNORE INTO node_messages
+             (fleet_id, message_key, from_node_id, to_node_id, boot_id, msg_id,
+              text, sent_at, received_at, uplink_node_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            fleetId,
+            message.key,
+            message.from,
+            message.to,
+            message.bootId,
+            message.msgId,
+            message.text,
+            message.sentAt,
+            message.receivedAt,
+            ctx.nodeId,
+          ],
+        );
+      }
+      db.run(
+        'UPDATE nodes SET last_seen_at = ? WHERE fleet_id = ? AND node_id = ?',
+        [now, fleetId, ctx.nodeId],
+      );
+    });
+
+    return { positions: positions.length, messages: messages.length };
+  }
+
+  function listPositions(ctx) {
+    assertApprover(ctx);
+    return db
+      .all(
+        `SELECT * FROM node_positions WHERE fleet_id = ?
+         ORDER BY updated_at DESC, node_id ASC`,
+        [fleetId],
+      )
+      .map((row) => ({
+        id: row.node_id,
+        bootId: row.boot_id,
+        seq: row.seq,
+        hasFix: row.has_fix === 1,
+        lat: row.lat,
+        lon: row.lon,
+        accuracy: row.accuracy,
+        altitudeM: row.altitude_m,
+        satellites: row.satellites,
+        gpsSource: row.gps_source,
+        fixAgeMs: row.fix_age_ms,
+        rssi: row.rssi,
+        uplinkNodeId: row.uplink_node_id,
+        observedAt: row.observed_at,
+        updatedAt: row.updated_at,
+      }));
+  }
+
+  function listMessages(ctx) {
+    assertApprover(ctx);
+    return db
+      .all(
+        `SELECT * FROM node_messages WHERE fleet_id = ?
+         ORDER BY received_at DESC LIMIT 200`,
+        [fleetId],
+      )
+      .map((row) => ({
+        from: row.from_node_id,
+        to: row.to_node_id,
+        bootId: row.boot_id,
+        msgId: row.msg_id,
+        text: row.text,
+        sentAt: row.sent_at,
+        receivedAt: row.received_at,
+        uplinkNodeId: row.uplink_node_id,
+      }));
+  }
+
   function listNodes(ctx) {
     assertApprover(ctx);
     return db
@@ -875,6 +1081,9 @@ export function createStore({
     authenticate,
     sync,
     snapshot,
+    ingestTelemetry,
+    listPositions,
+    listMessages,
     listNodes,
     approveNode,
     rejectNode,

@@ -6,7 +6,7 @@
 #include "config.h"
 
 #define LM_RADIO_MAGIC 0x4C4D
-#define LM_RADIO_VERSION 2
+#define LM_RADIO_VERSION 3
 #define LM_RADIO_TYPE_NODE_STATUS 1
 #define LM_RADIO_TYPE_PEER_SNAPSHOT 2
 #define LM_RADIO_TYPE_TEXT 3
@@ -30,7 +30,7 @@ struct RadioNodeMessage {
   uint8_t hasFix;
   uint8_t satellites;
   uint8_t gpsSource;
-  uint8_t reserved;
+  uint8_t ttl;
   float lat;
   float lon;
   float accuracy;
@@ -64,7 +64,8 @@ struct RadioPeerSnapshot {
   uint8_t version;
   uint8_t type;
   uint8_t count;
-  uint8_t reserved[3];
+  uint8_t ttl;
+  uint8_t reserved[2];
   uint32_t hubUptimeS;
   RadioPeerEntry peers[LM_NODE_MAX];
 };
@@ -79,6 +80,7 @@ struct RadioNameMessage {
   uint16_t magic;
   uint8_t version;
   uint8_t type;
+  uint8_t ttl;
   RadioNameEntry entry;
 };
 
@@ -107,7 +109,8 @@ struct RadioTextAck {
   char to[LM_NODE_ID_MAX + 1];
   uint16_t fromBootId;
   uint8_t status;
-  uint8_t reserved[3];
+  uint8_t ttl;
+  uint8_t reserved[2];
 };
 
 static_assert(sizeof(RadioNodeMessage) <= 250,
