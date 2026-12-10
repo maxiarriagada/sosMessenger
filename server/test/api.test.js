@@ -10,10 +10,12 @@ async function setup(t, { superAdminNodeId = 'AAA111' } = {}) {
   const db = await openDatabase({ filename: ':memory:' });
   const store = createStore({
     db,
-    fleetId: 'test',
+    defaultFleetId: 'test',
     fleetName: 'Test',
     fleetCode: FLEET_CODE,
     superAdminNodeId,
+    platformAdminUsername: 'platform',
+    platformAdminPassword: 'plataforma-123',
   });
   const app = await buildServer({
     store,

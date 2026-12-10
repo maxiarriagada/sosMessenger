@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Panel de flotas - LoRa Messenger</title>
+    <link rel="stylesheet" href="./vendor/leaflet/leaflet.css" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main id="login-view" class="login-view">
+      <form id="login-form" class="card" autocomplete="on">
+        <h1>Panel de flotas</h1>
+        <p class="muted">Monitoreo en vivo de nodos LoRa Messenger.</p>
+
+        <label>
+          Servidor
+          <input
+            id="server-url"
+            name="server"
+            type="text"
+            inputmode="url"
+            placeholder="https://api.ejemplo.com"
+            required
+          />
+        </label>
+        <label>
+          Usuario
+          <input
+            id="username"
+            name="username"
+            type="text"
+            autocomplete="username"
+            required
+          />
+        </label>
+        <label>
+          Clave
+          <input
+            id="password"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            required
+          />
+        </label>
+
+        <p id="login-error" class="error" role="alert"></p>
+        <button id="login-submit" type="submit">Ingresar</button>
+      </form>
+    </main>
+
+    <div id="app-view" class="app-view" hidden>
+      <header class="topbar">
+        <div class="brand">
+          <strong>LoRa Messenger</strong>
+          <span class="muted">Panel de flotas</span>
+        </div>
+        <div class="topbar-right">
+          <span id="user-label" class="muted"></span>
+          <button id="logout-button" type="button" class="ghost">Salir</button>
+        </div>
+      </header>
+
+      <div id="error-banner" class="error-banner" role="alert" hidden></div>
+
+      <section class="controls">
+        <label class="field">
+          Flota
+          <select id="fleet-select">
+            <option value="all">Todas las flotas</option>
+          </select>
+        </label>
+        <button id="refresh-button" type="button" class="ghost">
+          Actualizar
+        </button>
+        <span id="status-text" class="muted"></span>
+        <span id="last-updated" class="muted"></span>
+      </section>
+
+      <section id="summary" class="summary"></section>
+
+      <main class="content">
+        <div class="map-panel">
+          <div id="map"></div>
+        </div>
+        <div class="side-panel">
+          <section class="panel">
+            <h2>Nodos</h2>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Nodo</th>
+                    <th>Flota</th>
+                    <th>Estado</th>
+                    <th>GPS</th>
+                    <th>Actualizado</th>
+                    <th>RSSI</th>
+                  </tr>
+                </thead>
+                <tbody id="node-table-body"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panel">
+            <h2>Mensajes</h2>
+            <ul id="message-list" class="message-list"></ul>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <script src="./vendor/leaflet/leaflet.js"></script>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

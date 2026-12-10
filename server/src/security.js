@@ -9,6 +9,10 @@ export const MAX_NODE_ID = 16;
 export const MAX_GROUP_NAME = 40;
 export const MAX_GROUP_MEMBERS = 8;
 export const MAX_GROUP_ID = 64;
+export const MAX_NODE_NAME = 32;
+export const MAX_VESSEL_NAME = 60;
+export const MAX_USERNAME = 32;
+export const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
 export class HttpError extends Error {
   constructor(statusCode, message) {
@@ -39,6 +43,37 @@ export function normalizeGroupName(value) {
 
 export function validNodeId(value) {
   return /^[A-Z0-9_-]{1,16}$/.test(value);
+}
+
+export function normalizeFleetId(value) {
+  return String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '')
+    .slice(0, 32);
+}
+
+export function validFleetId(value) {
+  return /^[a-z0-9][a-z0-9_-]{0,31}$/.test(value);
+}
+
+export function normalizeUsername(value) {
+  return String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .slice(0, MAX_USERNAME);
+}
+
+export function validUsername(value) {
+  return /^[a-z0-9._-]{3,32}$/.test(value);
+}
+
+export function createId() {
+  return randomBytes(12).toString('hex');
+}
+
+export function lookupSecret(value) {
+  return createHash('sha256').update(String(value ?? '')).digest('hex');
 }
 
 export function validGroupId(value) {
@@ -89,6 +124,19 @@ export function publicNode(row) {
     approvedAt: row.approved_at || null,
     approvedBy: row.approved_by || null,
     lastSeenAt: row.last_seen_at || null,
+  };
+}
+
+export function publicUser(row) {
+  if (!row) {
+    return null;
+  }
+  return {
+    id: row.id,
+    username: row.username,
+    role: row.role,
+    createdAt: row.created_at,
+    disabledAt: row.disabled_at || null,
   };
 }
 

@@ -35,10 +35,12 @@ const allowedOrigins = String(
 const db = await openDatabase({ filename: dbFile });
 const store = createStore({
   db,
-  fleetId: process.env.FLEET_ID || 'default',
+  defaultFleetId: process.env.FLEET_ID || 'default',
   fleetName: process.env.FLEET_NAME || 'LoRa Messenger',
   fleetCode: required('FLEET_CODE'),
   superAdminNodeId: process.env.SUPER_ADMIN_NODE_ID || '',
+  platformAdminUsername: process.env.PLATFORM_ADMIN_USERNAME || '',
+  platformAdminPassword: process.env.PLATFORM_ADMIN_PASSWORD || '',
 });
 
 const app = await buildServer({

@@ -929,10 +929,22 @@ function onBleState(snapshot) {
   if (state.apiSession) {
     let captured = false;
     if (snapshot.status) {
-      captured = uplink.addStatus(snapshot.status) || captured;
+      const status = {
+        ...snapshot.status,
+        nodeName:
+          nodeNameFor(state.nodeNames, snapshot.status.nodeId) ||
+          state.nodeName,
+        vesselName: vesselNameFor(state.nodeNames, snapshot.status.nodeId),
+      };
+      captured = uplink.addStatus(status) || captured;
     }
     if (snapshot.peers?.length) {
-      captured = uplink.addPeers(snapshot.peers) > 0 || captured;
+      const peers = snapshot.peers.map((peer) => ({
+        ...peer,
+        nodeName: nodeNameFor(state.nodeNames, peer.id),
+        vesselName: vesselNameFor(state.nodeNames, peer.id),
+      }));
+      captured = uplink.addPeers(peers) > 0 || captured;
     }
     if (captured) {
       uplink.save();

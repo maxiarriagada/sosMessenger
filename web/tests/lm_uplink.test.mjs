@@ -122,3 +122,26 @@ test('trims oldest messages beyond max', () => {
   assert.equal(uplink.pendingMessages, LM_UPLINK_MAX_MESSAGES);
   assert.equal(uplink.keys.has(`AAAA:7:0`), false);
 });
+
+test('keeps node and vessel names on positions', () => {
+  installStorage();
+  const uplink = new LmUplink();
+  uplink.addPosition({
+    id: 'aaaa',
+    lat: 1,
+    lon: 2,
+    nodeName: '  Muelle  ',
+    vesselName: 'Guardia',
+  });
+  const position = uplink.positions.get('AAAA');
+  assert.equal(position.nodeName, 'Muelle');
+  assert.equal(position.vesselName, 'Guardia');
+
+  uplink.addStatus({
+    ...status('bbbb', 1),
+    nodeName: 'Nodo',
+    vesselName: 'Buque',
+  });
+  assert.equal(uplink.positions.get('BBBB').nodeName, 'Nodo');
+  assert.equal(uplink.positions.get('BBBB').vesselName, 'Buque');
+});

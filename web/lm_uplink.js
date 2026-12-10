@@ -5,7 +5,13 @@ export const LM_UPLINK_MAX_POSITIONS = 64;
 export const LM_UPLINK_MAX_MESSAGES = 100;
 export const LM_UPLINK_BATCH_MESSAGES = 50;
 const LM_UPLINK_MAX_TEXT = 180;
+const LM_UPLINK_MAX_NODE_NAME = 32;
+const LM_UPLINK_MAX_VESSEL_NAME = 60;
 const BROADCAST_ID = '*';
+
+function toName(value, max) {
+  return String(value ?? '').trim().slice(0, max);
+}
 
 function toInt(value, min, max, fallback = 0) {
   const number = Number(value);
@@ -49,6 +55,8 @@ function normalizePosition(raw) {
     bootId: toInt(raw.bootId, 0, 65535, 0),
     seq: toInt(raw.seq, 0, 4294967295, 0),
     rssi: toInt(raw.rssi, -128, 0, 0),
+    nodeName: toName(raw.nodeName, LM_UPLINK_MAX_NODE_NAME),
+    vesselName: toName(raw.vesselName, LM_UPLINK_MAX_VESSEL_NAME),
   };
 }
 
@@ -176,6 +184,8 @@ export class LmUplink {
       fixAgeMs: status.fixAgeMs,
       bootId: status.bootId,
       seq: status.seq,
+      nodeName: status.nodeName,
+      vesselName: status.vesselName,
     });
   }
 

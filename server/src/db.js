@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS fleets (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   code_hash TEXT NOT NULL,
+  code_lookup TEXT,
   revision INTEGER NOT NULL DEFAULT 0,
   super_admin_node_id TEXT,
   created_at TEXT NOT NULL
@@ -83,6 +84,8 @@ CREATE TABLE IF NOT EXISTS node_positions (
   gps_source INTEGER,
   fix_age_ms INTEGER,
   rssi INTEGER,
+  node_name TEXT,
+  vessel_name TEXT,
   uplink_node_id TEXT NOT NULL,
   observed_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -103,12 +106,36 @@ CREATE TABLE IF NOT EXISTS node_messages (
   PRIMARY KEY (fleet_id, message_key)
 );
 
+CREATE TABLE IF NOT EXISTS admin_users (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'fleet_admin',
+  created_at TEXT NOT NULL,
+  disabled_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS admin_sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS admin_user_fleets (
+  user_id TEXT NOT NULL,
+  fleet_id TEXT NOT NULL,
+  PRIMARY KEY (user_id, fleet_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_nodes_status ON nodes (fleet_id, status);
 CREATE INDEX IF NOT EXISTS idx_tokens_node ON node_tokens (fleet_id, node_id);
 CREATE INDEX IF NOT EXISTS idx_groups_updated ON groups (fleet_id, updated_at);
 CREATE INDEX IF NOT EXISTS idx_members_node ON group_members (fleet_id, node_id, status);
 CREATE INDEX IF NOT EXISTS idx_positions_updated ON node_positions (fleet_id, updated_at);
 CREATE INDEX IF NOT EXISTS idx_messages_received ON node_messages (fleet_id, received_at);
+CREATE INDEX IF NOT EXISTS idx_admin_sessions_user ON admin_sessions (user_id);
+CREATE INDEX IF NOT EXISTS idx_admin_user_fleets_fleet ON admin_user_fleets (fleet_id);
 `;
 
 function readRows(statement) {
@@ -129,6 +156,33 @@ export async function openDatabase({ filename = ':memory:' } = {}) {
 
   raw.run('PRAGMA foreign_keys = ON');
   raw.run(SCHEMA);
+
+  function columnExists(table, column) {
+    const statement = raw.prepare(`PRAGMA table_info(${table})`);
+    try {
+      while (statement.step()) {
+        if (statement.getAsObject().name === column) {
+          return true;
+        }
+      }
+      return false;
+    } finally {
+      statement.free();
+    }
+  }
+
+  function ensureColumn(table, column, definition) {
+    if (!columnExists(table, column)) {
+      raw.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  }
+
+  ensureColumn('fleets', 'code_lookup', 'TEXT');
+  ensureColumn('node_positions', 'node_name', 'TEXT');
+  ensureColumn('node_positions', 'vessel_name', 'TEXT');
+  raw.run(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_fleets_code_lookup ON fleets (code_lookup)',
+  );
 
   const memory = filename === ':memory:';
   const absolute = memory ? '' : path.resolve(filename);

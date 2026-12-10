@@ -1,16 +1,26 @@
 import {
   HttpError,
   MAX_GROUP_MEMBERS,
+  MAX_NODE_NAME,
+  MAX_VESSEL_NAME,
+  SESSION_TTL_MS,
   bearerToken,
+  createId,
   createToken,
   hashSecret,
   hashToken,
+  lookupSecret,
+  normalizeFleetId,
   normalizeGroupId,
   normalizeGroupName,
   normalizeNodeId,
+  normalizeUsername,
   publicNode,
+  publicUser,
+  validFleetId,
   validGroupId,
   validNodeId,
+  validUsername,
   verifySecret,
 } from './security.js';
 
@@ -69,6 +79,14 @@ function clampInt(value, min, max, fallback = 0) {
   return Math.min(max, Math.max(min, Math.trunc(number)));
 }
 
+function clampName(value, max) {
+  const text = String(value ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, max);
+  return text || null;
+}
+
 function normalizeTelemetryPosition(raw, nowIso) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return null;
@@ -101,6 +119,8 @@ function normalizeTelemetryPosition(raw, nowIso) {
     rssi: clampInt(raw.rssi, -128, 0, 0),
     bootId: clampInt(raw.bootId, 0, 65535, 0),
     seq: clampInt(raw.seq, 0, 4294967295, 0),
+    nodeName: clampName(raw.nodeName ?? raw.name, MAX_NODE_NAME),
+    vesselName: clampName(raw.vesselName, MAX_VESSEL_NAME),
     observedAt: nowIso,
   };
 }
@@ -136,12 +156,66 @@ function normalizeTelemetryMessage(raw, nowIso) {
   };
 }
 
+function normalizeFleetIds(values) {
+  const source = Array.isArray(values) ? values : [];
+  const result = [];
+  const seen = new Set();
+  for (const item of source) {
+    const id = normalizeFleetId(item);
+    if (validFleetId(id) && !seen.has(id)) {
+      seen.add(id);
+      result.push(id);
+    }
+  }
+  return result;
+}
+
+function positionToJson(row) {
+  return {
+    fleetId: row.fleet_id,
+    id: row.node_id,
+    bootId: row.boot_id,
+    seq: row.seq,
+    hasFix: row.has_fix === 1,
+    lat: row.lat,
+    lon: row.lon,
+    accuracy: row.accuracy,
+    altitudeM: row.altitude_m,
+    satellites: row.satellites,
+    gpsSource: row.gps_source,
+    fixAgeMs: row.fix_age_ms,
+    rssi: row.rssi,
+    nodeName: row.node_name || null,
+    vesselName: row.vessel_name || null,
+    uplinkNodeId: row.uplink_node_id,
+    observedAt: row.observed_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function messageToJson(row) {
+  return {
+    fleetId: row.fleet_id,
+    from: row.from_node_id,
+    to: row.to_node_id,
+    bootId: row.boot_id,
+    msgId: row.msg_id,
+    text: row.text,
+    sentAt: row.sent_at,
+    receivedAt: row.received_at,
+    uplinkNodeId: row.uplink_node_id,
+  };
+}
+
 export function createStore({
   db,
-  fleetId = 'default',
+  defaultFleetId = 'default',
   fleetName = 'LoRa Messenger',
   fleetCode,
   superAdminNodeId = '',
+  sessionTtlMs = SESSION_TTL_MS,
+  platformAdminUsername = '',
+  platformAdminPassword = '',
 }) {
   if (!db) {
     throw new Error('db is required');
@@ -150,15 +224,29 @@ export function createStore({
     throw new Error('fleetCode is required');
   }
 
-  function getFleet() {
+  const rootFleetId = normalizeFleetId(defaultFleetId) || 'default';
+
+  function ctxFleet(ctx) {
+    const fleetId = normalizeFleetId(ctx?.fleetId);
+    return validFleetId(fleetId) ? fleetId : rootFleetId;
+  }
+
+  function getFleet(fleetId = rootFleetId) {
     return db.get('SELECT * FROM fleets WHERE id = ?', [fleetId]);
   }
 
-  function bumpRevision() {
+  function publicFleet(row) {
+    if (!row) {
+      return null;
+    }
+    return { id: row.id, name: row.name, revision: row.revision };
+  }
+
+  function bumpRevision(fleetId = rootFleetId) {
     db.run('UPDATE fleets SET revision = revision + 1 WHERE id = ?', [fleetId]);
   }
 
-  function setNodeStatus(nodeId, status, extra = {}) {
+  function setNodeStatus(fleetId, nodeId, status, extra = {}) {
     db.run(
       `UPDATE nodes
        SET status = ?,
@@ -179,29 +267,45 @@ export function createStore({
     );
   }
 
-  function fleetRevision() {
-    return getFleet()?.revision || 0;
+  function fleetRevision(fleetId = rootFleetId) {
+    return getFleet(fleetId)?.revision || 0;
   }
 
-  function ensureFleet() {
-    const normalizedSuper = normalizeNodeId(superAdminNodeId);
-    const existing = getFleet();
-    if (!existing) {
+  function ensureFleet({
+    id = rootFleetId,
+    name = fleetName,
+    code = fleetCode,
+    superAdmin = superAdminNodeId,
+  } = {}) {
+    const fleetId = normalizeFleetId(id);
+    if (!validFleetId(fleetId)) {
+      throw new HttpError(400, 'Fleet ID inválido.');
+    }
+    const normalizedSuper = normalizeNodeId(superAdmin);
+    const normalizedCode = String(code ?? '').trim();
+    let fleet = getFleet(fleetId);
+    if (!fleet) {
       db.run(
         `INSERT INTO fleets
-         (id, name, code_hash, revision, super_admin_node_id, created_at)
-         VALUES (?, ?, ?, 0, ?, ?)`,
+         (id, name, code_hash, code_lookup, revision, super_admin_node_id, created_at)
+         VALUES (?, ?, ?, ?, 0, ?, ?)`,
         [
           fleetId,
-          fleetName,
-          hashSecret(fleetCode),
+          name,
+          hashSecret(normalizedCode),
+          normalizedCode ? lookupSecret(normalizedCode) : null,
           normalizedSuper || null,
           isoNow(),
         ],
       );
+    } else if (normalizedCode && !fleet.code_lookup) {
+      db.run('UPDATE fleets SET code_lookup = ? WHERE id = ?', [
+        lookupSecret(normalizedCode),
+        fleetId,
+      ]);
     }
 
-    const fleet = getFleet();
+    fleet = getFleet(fleetId);
     if (normalizedSuper) {
       if (!fleet.super_admin_node_id) {
         db.run(
@@ -215,7 +319,7 @@ export function createStore({
           [fleetId, normalizedSuper],
         );
         if (node) {
-          setNodeStatus(normalizedSuper, 'approved', {
+          setNodeStatus(fleetId, normalizedSuper, 'approved', {
             role: 'super_admin',
             approvedAt: node.approved_at || isoNow(),
             approvedBy: node.approved_by || 'config',
@@ -224,7 +328,12 @@ export function createStore({
       }
     }
     db.persist();
-    return getFleet();
+    return getFleet(fleetId);
+  }
+
+  function resolveFleetByCode(code) {
+    const lookup = lookupSecret(String(code ?? '').trim());
+    return db.get('SELECT * FROM fleets WHERE code_lookup = ?', [lookup]);
   }
 
   function enroll({ fleetCode: code, nodeId: rawNodeId, enrollSecret, clientId, platform }) {
@@ -236,10 +345,11 @@ export function createStore({
     if (secret.length < 6 || secret.length > 128) {
       throw new HttpError(400, 'Secreto de nodo inválido.');
     }
-    const fleet = getFleet();
-    if (!fleet || !verifySecret(String(code ?? ''), fleet.code_hash)) {
+    const fleet = resolveFleetByCode(code);
+    if (!fleet || !verifySecret(String(code ?? '').trim(), fleet.code_hash)) {
       throw new HttpError(403, 'Código de flota inválido.');
     }
+    const fleetId = fleet.id;
 
     const now = isoNow();
     const token = createToken();
@@ -273,10 +383,10 @@ export function createStore({
       }
 
       const isConfiguredSuper =
-        getFleet().super_admin_node_id &&
-        getFleet().super_admin_node_id === nodeId;
+        getFleet(fleetId).super_admin_node_id &&
+        getFleet(fleetId).super_admin_node_id === nodeId;
       if (isConfiguredSuper) {
-        setNodeStatus(nodeId, 'approved', {
+        setNodeStatus(fleetId, nodeId, 'approved', {
           role: 'super_admin',
           approvedAt: node.approved_at || now,
           approvedBy: node.approved_by || 'config',
@@ -302,7 +412,7 @@ export function createStore({
     return {
       token,
       node: publicNode(node),
-      fleet: { id: fleetId, revision: getFleet().revision },
+      fleet: { id: fleetId, revision: getFleet(fleetId).revision },
     };
   }
 
@@ -317,14 +427,14 @@ export function createStore({
        FROM node_tokens t
        JOIN nodes n ON n.fleet_id = t.fleet_id AND n.node_id = t.node_id
        JOIN fleets f ON f.id = t.fleet_id
-       WHERE t.token_hash = ? AND t.fleet_id = ?`,
-      [hashToken(token), fleetId],
+       WHERE t.token_hash = ?`,
+      [hashToken(token)],
     );
     if (!row) {
       throw new HttpError(401, 'Token inválido.');
     }
     return {
-      fleetId,
+      fleetId: row.fleet_id,
       nodeId: row.node_id,
       status: row.status,
       role: row.role,
@@ -358,7 +468,333 @@ export function createStore({
     }
   }
 
-  function loadGroups(includeDeleted = true) {
+  function userFleetIds(user) {
+    if (user.role === 'platform') {
+      return db
+        .all('SELECT id FROM fleets ORDER BY name ASC, id ASC')
+        .map((row) => row.id);
+    }
+    return db
+      .all(
+        `SELECT f.id FROM admin_user_fleets uf
+         JOIN fleets f ON f.id = uf.fleet_id
+         WHERE uf.user_id = ? ORDER BY f.name ASC, f.id ASC`,
+        [user.userId],
+      )
+      .map((row) => row.id);
+  }
+
+  function publicAdminUser(row) {
+    if (!row) {
+      return null;
+    }
+    return {
+      ...publicUser(row),
+      fleets: userFleetIds({ userId: row.id, role: row.role }),
+    };
+  }
+
+  function accessibleFleets(ctx) {
+    const ids = new Set(userFleetIds(ctx));
+    return db
+      .all('SELECT * FROM fleets ORDER BY name ASC, id ASC')
+      .filter((row) => ids.has(row.id))
+      .map(publicFleet);
+  }
+
+  function assertPlatform(ctx) {
+    if (ctx.role !== 'platform') {
+      throw new HttpError(
+        403,
+        'Solo un administrador de plataforma puede hacer esto.',
+      );
+    }
+  }
+
+  function assertUserFleet(ctx, rawFleetId) {
+    const fleetId = normalizeFleetId(rawFleetId);
+    if (!validFleetId(fleetId)) {
+      throw new HttpError(400, 'Flota inválida.');
+    }
+    if (ctx.role === 'platform') {
+      return fleetId;
+    }
+    const row = db.get(
+      `SELECT 1 AS found FROM admin_user_fleets
+       WHERE user_id = ? AND fleet_id = ?`,
+      [ctx.userId, fleetId],
+    );
+    if (!row) {
+      throw new HttpError(403, 'Sin acceso a esa flota.');
+    }
+    return fleetId;
+  }
+
+  function authenticateUser(request) {
+    const token = bearerToken(request);
+    if (!token) {
+      throw new HttpError(401, 'Token requerido.');
+    }
+    const tokenHash = hashToken(token);
+    const row = db.get(
+      `SELECT s.user_id, s.expires_at, u.*
+       FROM admin_sessions s
+       JOIN admin_users u ON u.id = s.user_id
+       WHERE s.token_hash = ?`,
+      [tokenHash],
+    );
+    if (
+      !row ||
+      row.disabled_at ||
+      new Date(row.expires_at).getTime() <= Date.now()
+    ) {
+      if (row) {
+        db.run('DELETE FROM admin_sessions WHERE token_hash = ?', [tokenHash]);
+      }
+      throw new HttpError(401, 'Sesión inválida o expirada.');
+    }
+    return {
+      userId: row.user_id,
+      username: row.username,
+      role: row.role,
+    };
+  }
+
+  function loginUser({ username, password } = {}) {
+    const name = normalizeUsername(username);
+    const user = db.get('SELECT * FROM admin_users WHERE username = ?', [
+      name,
+    ]);
+    if (
+      !user ||
+      user.disabled_at ||
+      !verifySecret(String(password ?? ''), user.password_hash)
+    ) {
+      throw new HttpError(401, 'Usuario o clave incorrectos.');
+    }
+    const token = createToken();
+    const now = new Date();
+    const expires = new Date(now.getTime() + sessionTtlMs);
+    db.transaction(() => {
+      db.run('DELETE FROM admin_sessions WHERE expires_at <= ?', [
+        now.toISOString(),
+      ]);
+      db.run(
+        `INSERT INTO admin_sessions (token_hash, user_id, created_at, expires_at)
+         VALUES (?, ?, ?, ?)`,
+        [
+          hashToken(token),
+          user.id,
+          now.toISOString(),
+          expires.toISOString(),
+        ],
+      );
+    });
+    const ctx = { userId: user.id, username: user.username, role: user.role };
+    return {
+      token,
+      expiresAt: expires.toISOString(),
+      user: publicAdminUser(user),
+      fleets: accessibleFleets(ctx),
+    };
+  }
+
+  function logoutUser(request) {
+    const token = bearerToken(request);
+    if (token) {
+      db.run('DELETE FROM admin_sessions WHERE token_hash = ?', [
+        hashToken(token),
+      ]);
+    }
+    return { ok: true };
+  }
+
+  function userSnapshot(ctx) {
+    const user = db.get('SELECT * FROM admin_users WHERE id = ?', [
+      ctx.userId,
+    ]);
+    return {
+      user: publicAdminUser(user),
+      fleets: accessibleFleets(ctx),
+    };
+  }
+
+  function createUser({
+    username,
+    password,
+    role = 'fleet_admin',
+    fleetIds = [],
+  } = {}) {
+    const name = normalizeUsername(username);
+    if (!validUsername(name)) {
+      throw new HttpError(400, 'Usuario inválido.');
+    }
+    const secret = String(password ?? '');
+    if (secret.length < 8 || secret.length > 128) {
+      throw new HttpError(400, 'Clave inválida (mínimo 8 caracteres).');
+    }
+    const normalizedRole = role === 'platform' ? 'platform' : 'fleet_admin';
+    const exists = db.get('SELECT 1 AS found FROM admin_users WHERE username = ?', [
+      name,
+    ]);
+    if (exists) {
+      throw new HttpError(409, 'El usuario ya existe.');
+    }
+    const id = createId();
+    const now = isoNow();
+    db.transaction(() => {
+      db.run(
+        `INSERT INTO admin_users
+         (id, username, password_hash, role, created_at, disabled_at)
+         VALUES (?, ?, ?, ?, ?, NULL)`,
+        [id, name, hashSecret(secret), normalizedRole, now],
+      );
+      for (const fleetId of normalizeFleetIds(fleetIds)) {
+        if (getFleet(fleetId)) {
+          db.run(
+            `INSERT OR IGNORE INTO admin_user_fleets (user_id, fleet_id)
+             VALUES (?, ?)`,
+            [id, fleetId],
+          );
+        }
+      }
+    });
+    return publicAdminUser(
+      db.get('SELECT * FROM admin_users WHERE id = ?', [id]),
+    );
+  }
+
+  function listUsers() {
+    return db
+      .all('SELECT * FROM admin_users ORDER BY username ASC')
+      .map(publicAdminUser);
+  }
+
+  function assignUserFleet(userId, rawFleetId) {
+    const user = db.get('SELECT * FROM admin_users WHERE id = ?', [userId]);
+    if (!user) {
+      throw new HttpError(404, 'Usuario no encontrado.');
+    }
+    const fleetId = normalizeFleetId(rawFleetId);
+    if (!validFleetId(fleetId) || !getFleet(fleetId)) {
+      throw new HttpError(404, 'Flota no encontrada.');
+    }
+    db.run(
+      `INSERT OR IGNORE INTO admin_user_fleets (user_id, fleet_id)
+       VALUES (?, ?)`,
+      [user.id, fleetId],
+    );
+    return publicAdminUser(user);
+  }
+
+  function removeUserFleet(userId, rawFleetId) {
+    const user = db.get('SELECT * FROM admin_users WHERE id = ?', [userId]);
+    if (!user) {
+      throw new HttpError(404, 'Usuario no encontrado.');
+    }
+    const fleetId = normalizeFleetId(rawFleetId);
+    db.run(
+      'DELETE FROM admin_user_fleets WHERE user_id = ? AND fleet_id = ?',
+      [user.id, fleetId],
+    );
+    return publicAdminUser(user);
+  }
+
+  function createFleet({ id, name, code } = {}) {
+    const fleetId = normalizeFleetId(id || name || code);
+    if (!validFleetId(fleetId)) {
+      throw new HttpError(400, 'ID de flota inválido.');
+    }
+    const fleetLabel = String(name ?? '').trim().slice(0, 60) || fleetId;
+    const codeText = String(code ?? '').trim();
+    if (codeText.length < 6 || codeText.length > 128) {
+      throw new HttpError(400, 'Código de flota inválido (mínimo 6).');
+    }
+    if (getFleet(fleetId)) {
+      throw new HttpError(409, 'La flota ya existe.');
+    }
+    if (resolveFleetByCode(codeText)) {
+      throw new HttpError(409, 'El código de flota ya está en uso.');
+    }
+    db.transaction(() => {
+      db.run(
+        `INSERT INTO fleets
+         (id, name, code_hash, code_lookup, revision, super_admin_node_id, created_at)
+         VALUES (?, ?, ?, ?, 0, NULL, ?)`,
+        [
+          fleetId,
+          fleetLabel,
+          hashSecret(codeText),
+          lookupSecret(codeText),
+          isoNow(),
+        ],
+      );
+    });
+    return publicFleet(getFleet(fleetId));
+  }
+
+  function listFleets() {
+    return db
+      .all('SELECT * FROM fleets ORDER BY name ASC, id ASC')
+      .map(publicFleet);
+  }
+
+  function monitorFleetIds(ctx, fleetIdParam) {
+    const raw = String(fleetIdParam ?? 'all').trim();
+    if (!raw || raw.toLowerCase() === 'all') {
+      return userFleetIds(ctx);
+    }
+    return [assertUserFleet(ctx, raw)];
+  }
+
+  function monitorSnapshot(ctx, { fleetId = 'all', messageLimit = 200 } = {}) {
+    const fleetIds = monitorFleetIds(ctx, fleetId);
+    const fleetSet = new Set(fleetIds);
+    const fleets = db
+      .all('SELECT * FROM fleets ORDER BY name ASC, id ASC')
+      .filter((row) => fleetSet.has(row.id))
+      .map(publicFleet);
+    if (fleetIds.length === 0) {
+      return {
+        generatedAt: isoNow(),
+        fleets: [],
+        positions: [],
+        nodes: [],
+        messages: [],
+      };
+    }
+    const placeholders = fleetIds.map(() => '?').join(',');
+    const positions = db
+      .all(
+        `SELECT * FROM node_positions WHERE fleet_id IN (${placeholders})
+         ORDER BY updated_at DESC, node_id ASC`,
+        fleetIds,
+      )
+      .map(positionToJson);
+    const nodes = db
+      .all(
+        `SELECT * FROM nodes WHERE fleet_id IN (${placeholders})
+         ORDER BY fleet_id ASC, node_id ASC`,
+        fleetIds,
+      )
+      .map((row) => ({ ...publicNode(row), fleetId: row.fleet_id }));
+    const messages = db
+      .all(
+        `SELECT * FROM node_messages WHERE fleet_id IN (${placeholders})
+         ORDER BY received_at DESC LIMIT ?`,
+        [...fleetIds, clampInt(messageLimit, 1, 500, 200)],
+      )
+      .map(messageToJson);
+    return {
+      generatedAt: isoNow(),
+      fleets,
+      positions,
+      nodes,
+      messages,
+    };
+  }
+
+  function loadGroups(fleetId, includeDeleted = true) {
     const groups = db.all(
       `SELECT * FROM groups
        WHERE fleet_id = ? ${includeDeleted ? '' : 'AND deleted_at IS NULL'}
@@ -382,6 +818,7 @@ export function createStore({
   }
 
   function loadInvitations(ctx) {
+    const fleetId = ctxFleet(ctx);
     return db.all(
       `SELECT m.group_id, m.invited_by, m.invited_at, m.updated_at,
               g.name AS group_name, g.owner_node_id
@@ -405,6 +842,7 @@ export function createStore({
     if (!ctx.isApprover) {
       return { pendingNodes: [], nodes: [] };
     }
+    const fleetId = ctxFleet(ctx);
     const rows = db.all(
       `SELECT * FROM nodes WHERE fleet_id = ? ORDER BY created_at ASC, node_id ASC`,
       [fleetId],
@@ -419,7 +857,8 @@ export function createStore({
   }
 
   function snapshot(ctx) {
-    const fleet = getFleet();
+    const fleetId = ctxFleet(ctx);
+    const fleet = getFleet(fleetId);
     const own = db.get(
       'SELECT * FROM nodes WHERE fleet_id = ? AND node_id = ?',
       [fleetId, ctx.nodeId],
@@ -438,27 +877,27 @@ export function createStore({
     }
     return {
       ...base,
-      groups: loadGroups(true),
+      groups: loadGroups(fleetId, true),
       invitations: loadInvitations(ctx),
       ...loadAdminNodes(ctx),
     };
   }
 
-  function getGroup(groupId) {
+  function getGroup(fleetId, groupId) {
     return db.get('SELECT * FROM groups WHERE fleet_id = ? AND id = ?', [
       fleetId,
       groupId,
     ]);
   }
 
-  function getMember(groupId, nodeId) {
+  function getMember(fleetId, groupId, nodeId) {
     return db.get(
       'SELECT * FROM group_members WHERE fleet_id = ? AND group_id = ? AND node_id = ?',
       [fleetId, groupId, nodeId],
     );
   }
 
-  function countMembers(groupId) {
+  function countMembers(fleetId, groupId) {
     return (
       db.get(
         'SELECT COUNT(*) AS count FROM group_members WHERE fleet_id = ? AND group_id = ?',
@@ -468,10 +907,11 @@ export function createStore({
   }
 
   function groupAccess(ctx, group) {
+    const fleetId = ctxFleet(ctx);
     return (
       ctx.isSuperAdmin ||
       group.owner_node_id === ctx.nodeId ||
-      getMember(group.id, ctx.nodeId)?.status === 'accepted'
+      getMember(fleetId, group.id, ctx.nodeId)?.status === 'accepted'
     );
   }
 
@@ -479,7 +919,7 @@ export function createStore({
     return ctx.isSuperAdmin || group.owner_node_id === ctx.nodeId;
   }
 
-  function insertMember(groupId, nodeId, status, actor, now) {
+  function insertMember(fleetId, groupId, nodeId, status, actor, now) {
     db.run(
       `INSERT INTO group_members
        (fleet_id, group_id, node_id, status, invited_by, invited_at, responded_at, updated_at)
@@ -489,6 +929,7 @@ export function createStore({
   }
 
   function applyGroupUpsert(ctx, op, now) {
+    const fleetId = ctxFleet(ctx);
     const groupId = normalizeGroupId(op.groupId ?? op.group?.id);
     if (!validGroupId(groupId)) {
       throw new HttpError(400, 'Grupo inválido.');
@@ -500,7 +941,7 @@ export function createStore({
     if (incomingIds.length > MAX_GROUP_MEMBERS) {
       throw new HttpError(400, `Máximo ${MAX_GROUP_MEMBERS} nodos por grupo.`);
     }
-    let group = getGroup(groupId);
+    let group = getGroup(fleetId, groupId);
     if (group && !canEditGroup(ctx, group)) {
       throw new HttpError(403, 'Solo el dueño puede editar el grupo.');
     }
@@ -551,7 +992,7 @@ export function createStore({
           continue;
         }
         const status = nodeId === group.owner_node_id ? 'accepted' : 'invited';
-        insertMember(groupId, nodeId, status, ctx.nodeId, now);
+        insertMember(fleetId, groupId, nodeId, status, ctx.nodeId, now);
       }
       for (const row of existing) {
         if (!incomingSet.has(row.node_id)) {
@@ -567,13 +1008,14 @@ export function createStore({
       fleetId,
       groupId,
     ]);
-    bumpRevision();
+    bumpRevision(fleetId);
   }
 
   function applyGroupInvite(ctx, op, now) {
+    const fleetId = ctxFleet(ctx);
     const groupId = normalizeGroupId(op.groupId);
     const nodeId = normalizeNodeId(op.nodeId);
-    const group = getGroup(groupId);
+    const group = getGroup(fleetId, groupId);
     if (!group || group.deleted_at) {
       throw new HttpError(404, 'Grupo no encontrado.');
     }
@@ -583,11 +1025,11 @@ export function createStore({
     if (!groupAccess(ctx, group)) {
       throw new HttpError(403, 'No podés invitar a este grupo.');
     }
-    const existing = getMember(groupId, nodeId);
+    const existing = getMember(fleetId, groupId, nodeId);
     if (existing?.status === 'accepted') {
       return;
     }
-    if (!existing && countMembers(groupId) >= MAX_GROUP_MEMBERS) {
+    if (!existing && countMembers(fleetId, groupId) >= MAX_GROUP_MEMBERS) {
       throw new HttpError(400, `Máximo ${MAX_GROUP_MEMBERS} nodos por grupo.`);
     }
     if (existing) {
@@ -599,27 +1041,28 @@ export function createStore({
         [ctx.nodeId, now, now, fleetId, groupId, nodeId],
       );
     } else {
-      insertMember(groupId, nodeId, 'invited', ctx.nodeId, now);
+      insertMember(fleetId, groupId, nodeId, 'invited', ctx.nodeId, now);
     }
     db.run('UPDATE groups SET updated_at = ? WHERE fleet_id = ? AND id = ?', [
       now,
       fleetId,
       groupId,
     ]);
-    bumpRevision();
+    bumpRevision(fleetId);
   }
 
   function applyGroupRespond(ctx, op, now) {
+    const fleetId = ctxFleet(ctx);
     const groupId = normalizeGroupId(op.groupId);
     const status = String(op.status ?? '').trim();
     if (!MEMBER_STATUSES.has(status) || status === 'invited') {
       throw new HttpError(400, 'Respuesta inválida.');
     }
-    const group = getGroup(groupId);
+    const group = getGroup(fleetId, groupId);
     if (!group || group.deleted_at) {
       throw new HttpError(404, 'Grupo no encontrado.');
     }
-    const member = getMember(groupId, ctx.nodeId);
+    const member = getMember(fleetId, groupId, ctx.nodeId);
     if (!member || member.status !== 'invited') {
       throw new HttpError(409, 'No hay invitación pendiente.');
     }
@@ -634,13 +1077,14 @@ export function createStore({
       fleetId,
       groupId,
     ]);
-    bumpRevision();
+    bumpRevision(fleetId);
   }
 
   function applyGroupRemove(ctx, op, now) {
+    const fleetId = ctxFleet(ctx);
     const groupId = normalizeGroupId(op.groupId);
     const nodeId = normalizeNodeId(op.nodeId);
-    const group = getGroup(groupId);
+    const group = getGroup(fleetId, groupId);
     if (!group || group.deleted_at) {
       throw new HttpError(404, 'Grupo no encontrado.');
     }
@@ -656,12 +1100,13 @@ export function createStore({
       fleetId,
       groupId,
     ]);
-    bumpRevision();
+    bumpRevision(fleetId);
   }
 
   function applyGroupDelete(ctx, op, now) {
+    const fleetId = ctxFleet(ctx);
     const groupId = normalizeGroupId(op.groupId);
-    const group = getGroup(groupId);
+    const group = getGroup(fleetId, groupId);
     if (!group || group.deleted_at) {
       return;
     }
@@ -672,7 +1117,7 @@ export function createStore({
       'UPDATE groups SET deleted_at = ?, updated_at = ? WHERE fleet_id = ? AND id = ?',
       [now, now, fleetId, groupId],
     );
-    bumpRevision();
+    bumpRevision(fleetId);
   }
 
   function applyOperation(ctx, op, now) {
@@ -699,6 +1144,7 @@ export function createStore({
   }
 
   function sync(ctx, payload = {}) {
+    const fleetId = ctxFleet(ctx);
     const ops = Array.isArray(payload.ops) ? payload.ops : [];
     if (ops.length > 500) {
       throw new HttpError(413, 'Demasiadas operaciones.');
@@ -762,6 +1208,7 @@ export function createStore({
 
   function ingestTelemetry(ctx, payload = {}) {
     assertApproved(ctx);
+    const fleetId = ctxFleet(ctx);
     const rawPositions = Array.isArray(payload.positions)
       ? payload.positions
       : [];
@@ -791,8 +1238,8 @@ export function createStore({
           `INSERT OR REPLACE INTO node_positions
              (fleet_id, node_id, boot_id, seq, has_fix, lat, lon, accuracy,
               altitude_m, satellites, gps_source, fix_age_ms, rssi,
-              uplink_node_id, observed_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              node_name, vessel_name, uplink_node_id, observed_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             fleetId,
             position.nodeId,
@@ -807,6 +1254,8 @@ export function createStore({
             position.gpsSource,
             position.fixAgeMs,
             position.rssi,
+            position.nodeName,
+            position.vesselName,
             ctx.nodeId,
             position.observedAt,
             now,
@@ -844,53 +1293,31 @@ export function createStore({
 
   function listPositions(ctx) {
     assertApprover(ctx);
+    const fleetId = ctxFleet(ctx);
     return db
       .all(
         `SELECT * FROM node_positions WHERE fleet_id = ?
          ORDER BY updated_at DESC, node_id ASC`,
         [fleetId],
       )
-      .map((row) => ({
-        id: row.node_id,
-        bootId: row.boot_id,
-        seq: row.seq,
-        hasFix: row.has_fix === 1,
-        lat: row.lat,
-        lon: row.lon,
-        accuracy: row.accuracy,
-        altitudeM: row.altitude_m,
-        satellites: row.satellites,
-        gpsSource: row.gps_source,
-        fixAgeMs: row.fix_age_ms,
-        rssi: row.rssi,
-        uplinkNodeId: row.uplink_node_id,
-        observedAt: row.observed_at,
-        updatedAt: row.updated_at,
-      }));
+      .map(positionToJson);
   }
 
   function listMessages(ctx) {
     assertApprover(ctx);
+    const fleetId = ctxFleet(ctx);
     return db
       .all(
         `SELECT * FROM node_messages WHERE fleet_id = ?
          ORDER BY received_at DESC LIMIT 200`,
         [fleetId],
       )
-      .map((row) => ({
-        from: row.from_node_id,
-        to: row.to_node_id,
-        bootId: row.boot_id,
-        msgId: row.msg_id,
-        text: row.text,
-        sentAt: row.sent_at,
-        receivedAt: row.received_at,
-        uplinkNodeId: row.uplink_node_id,
-      }));
+      .map(messageToJson);
   }
 
   function listNodes(ctx) {
     assertApprover(ctx);
+    const fleetId = ctxFleet(ctx);
     return db
       .all(
         `SELECT * FROM nodes WHERE fleet_id = ?
@@ -902,6 +1329,7 @@ export function createStore({
 
   function approveNode(ctx, rawNodeId) {
     assertApprover(ctx);
+    const fleetId = ctxFleet(ctx);
     const nodeId = normalizeNodeId(rawNodeId);
     const node = db.get(
       'SELECT * FROM nodes WHERE fleet_id = ? AND node_id = ?',
@@ -911,12 +1339,12 @@ export function createStore({
       throw new HttpError(404, 'Nodo no encontrado.');
     }
     db.transaction(() => {
-      setNodeStatus(nodeId, 'approved', {
+      setNodeStatus(fleetId, nodeId, 'approved', {
         role: node.role === 'super_admin' ? 'super_admin' : node.role,
         approvedAt: isoNow(),
         approvedBy: ctx.nodeId,
       });
-      bumpRevision();
+      bumpRevision(fleetId);
     });
     return publicNode(
       db.get('SELECT * FROM nodes WHERE fleet_id = ? AND node_id = ?', [
@@ -928,6 +1356,7 @@ export function createStore({
 
   function rejectNode(ctx, rawNodeId) {
     assertApprover(ctx);
+    const fleetId = ctxFleet(ctx);
     const nodeId = normalizeNodeId(rawNodeId);
     const node = db.get(
       'SELECT * FROM nodes WHERE fleet_id = ? AND node_id = ?',
@@ -940,12 +1369,12 @@ export function createStore({
       throw new HttpError(400, 'El super admin no puede rechazarse a sí mismo.');
     }
     db.transaction(() => {
-      setNodeStatus(nodeId, 'rejected', {
+      setNodeStatus(fleetId, nodeId, 'rejected', {
         role: 'member',
         approvedAt: null,
         approvedBy: ctx.nodeId,
       });
-      bumpRevision();
+      bumpRevision(fleetId);
     });
     return publicNode(
       db.get('SELECT * FROM nodes WHERE fleet_id = ? AND node_id = ?', [
@@ -957,6 +1386,7 @@ export function createStore({
 
   function setNodeRole(ctx, rawNodeId, rawRole) {
     assertSuperAdmin(ctx);
+    const fleetId = ctxFleet(ctx);
     const nodeId = normalizeNodeId(rawNodeId);
     const role = String(rawRole ?? '').trim();
     if (!ROLES.has(role)) {
@@ -973,7 +1403,7 @@ export function createStore({
       throw new HttpError(409, 'El nodo debe estar aprobado.');
     }
     db.transaction(() => {
-      const fleet = getFleet();
+      const fleet = getFleet(fleetId);
       if (role === 'super_admin') {
         if (fleet.super_admin_node_id && fleet.super_admin_node_id !== nodeId) {
           db.run(
@@ -986,7 +1416,7 @@ export function createStore({
           nodeId,
           fleetId,
         ]);
-        setNodeStatus(nodeId, 'approved', {
+        setNodeStatus(fleetId, nodeId, 'approved', {
           role: 'super_admin',
           approvedAt: node.approved_at || isoNow(),
           approvedBy: ctx.nodeId,
@@ -998,13 +1428,13 @@ export function createStore({
             'Transferí el rol de super admin a otro nodo antes de cambiarlo.',
           );
         }
-        setNodeStatus(nodeId, node.status, {
+        setNodeStatus(fleetId, nodeId, node.status, {
           role,
           approvedAt: node.approved_at || isoNow(),
           approvedBy: node.approved_by || ctx.nodeId,
         });
       }
-      bumpRevision();
+      bumpRevision(fleetId);
     });
     return publicNode(
       db.get('SELECT * FROM nodes WHERE fleet_id = ? AND node_id = ?', [
@@ -1015,11 +1445,12 @@ export function createStore({
   }
 
   function bootstrapSuperAdmin(rawNodeId, { force = false } = {}) {
+    const fleetId = rootFleetId;
     const nodeId = normalizeNodeId(rawNodeId);
     if (!validNodeId(nodeId)) {
       throw new HttpError(400, 'Node ID inválido.');
     }
-    const fleet = getFleet();
+    const fleet = getFleet(fleetId);
     if (
       fleet.super_admin_node_id &&
       fleet.super_admin_node_id !== nodeId &&
@@ -1051,7 +1482,7 @@ export function createStore({
             [fleetId, fleet.super_admin_node_id],
           );
         }
-        setNodeStatus(nodeId, 'approved', {
+        setNodeStatus(fleetId, nodeId, 'approved', {
           role: 'super_admin',
           approvedAt: node.approved_at || isoNow(),
           approvedBy: 'bootstrap',
@@ -1061,7 +1492,7 @@ export function createStore({
         nodeId,
         fleetId,
       ]);
-      bumpRevision();
+      bumpRevision(fleetId);
     });
     return publicNode(
       db.get('SELECT * FROM nodes WHERE fleet_id = ? AND node_id = ?', [
@@ -1071,10 +1502,55 @@ export function createStore({
     );
   }
 
+  function adminListFleets(ctx) {
+    assertPlatform(ctx);
+    return listFleets();
+  }
+
+  function adminCreateFleet(ctx, payload) {
+    assertPlatform(ctx);
+    return createFleet(payload || {});
+  }
+
+  function adminListUsers(ctx) {
+    assertPlatform(ctx);
+    return listUsers();
+  }
+
+  function adminCreateUser(ctx, payload) {
+    assertPlatform(ctx);
+    return createUser(payload || {});
+  }
+
+  function adminAssignUserFleet(ctx, userId, fleetId) {
+    assertPlatform(ctx);
+    return assignUserFleet(userId, fleetId);
+  }
+
+  function adminRemoveUserFleet(ctx, userId, fleetId) {
+    assertPlatform(ctx);
+    return removeUserFleet(userId, fleetId);
+  }
+
   ensureFleet();
 
+  if (platformAdminUsername && platformAdminPassword) {
+    const adminName = normalizeUsername(platformAdminUsername);
+    const existingAdmin = db.get(
+      'SELECT 1 AS found FROM admin_users WHERE username = ?',
+      [adminName],
+    );
+    if (!existingAdmin && validUsername(adminName)) {
+      createUser({
+        username: adminName,
+        password: platformAdminPassword,
+        role: 'platform',
+      });
+    }
+  }
+
   return {
-    fleetId,
+    fleetId: rootFleetId,
     fleetRevision,
     ensureFleet,
     enroll,
@@ -1089,6 +1565,24 @@ export function createStore({
     rejectNode,
     setNodeRole,
     bootstrapSuperAdmin,
+    loginUser,
+    logoutUser,
+    authenticateUser,
+    userSnapshot,
+    listFleetsFor: accessibleFleets,
+    listFleets,
+    createFleet,
+    listUsers,
+    createUser,
+    assignUserFleet,
+    removeUserFleet,
+    adminListFleets,
+    adminCreateFleet,
+    adminListUsers,
+    adminCreateUser,
+    adminAssignUserFleet,
+    adminRemoveUserFleet,
+    monitorSnapshot,
     close: () => db.close(),
   };
 }

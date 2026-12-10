@@ -32,7 +32,7 @@ export async function buildServer({
   await app.register(cors, {
     origin: (origin, callback) =>
       callback(null, corsOrigin(origin, allowedOrigins)),
-    methods: ['GET', 'POST', 'OPTIONS'],
+    methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
     maxAge: 86400,
   });
@@ -119,6 +119,80 @@ export async function buildServer({
         ctx,
         request.params.nodeId,
         request.body?.role,
+      ),
+    };
+  });
+
+  app.post(
+    '/v1/auth/login',
+    {
+      config: {
+        rateLimit: { max: 10, timeWindow: '1 minute' },
+      },
+    },
+    async (request) => store.loginUser(request.body || {}),
+  );
+
+  app.post('/v1/auth/logout', async (request) =>
+    store.logoutUser(request),
+  );
+
+  app.get('/v1/auth/me', async (request) => {
+    const ctx = store.authenticateUser(request);
+    return store.userSnapshot(ctx);
+  });
+
+  app.get('/v1/fleets', async (request) => {
+    const ctx = store.authenticateUser(request);
+    return { fleets: store.listFleetsFor(ctx) };
+  });
+
+  app.get('/v1/monitor', async (request) => {
+    const ctx = store.authenticateUser(request);
+    return store.monitorSnapshot(ctx, {
+      fleetId: request.query?.fleetId,
+      messageLimit: request.query?.messageLimit,
+    });
+  });
+
+  app.get('/v1/platform/fleets', async (request) => {
+    const ctx = store.authenticateUser(request);
+    return { fleets: store.adminListFleets(ctx) };
+  });
+
+  app.post('/v1/platform/fleets', async (request) => {
+    const ctx = store.authenticateUser(request);
+    return { fleet: store.adminCreateFleet(ctx, request.body || {}) };
+  });
+
+  app.get('/v1/platform/users', async (request) => {
+    const ctx = store.authenticateUser(request);
+    return { users: store.adminListUsers(ctx) };
+  });
+
+  app.post('/v1/platform/users', async (request) => {
+    const ctx = store.authenticateUser(request);
+    return { user: store.adminCreateUser(ctx, request.body || {}) };
+  });
+
+  app.post('/v1/platform/users/:userId/fleets', async (request) => {
+    const ctx = store.authenticateUser(request);
+    return {
+      user: store.adminAssignUserFleet(
+        ctx,
+        request.params.userId,
+        request.body?.fleetId,
+      ),
+    };
+  });
+
+  app.delete('/v1/platform/users/:userId/fleets/:fleetId', async (request) => {
+    const ctx = store.authenticateUser(request);
+    return {
+      user: store.adminRemoveUserFleet(
+        ctx,
+        request.params.userId,
+        request.params.fleetId,
       ),
     };
   });
