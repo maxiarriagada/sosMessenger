@@ -619,6 +619,90 @@ export function createStore({
     };
   }
 
+  function validUserPassword(password) {
+    const secret = String(password ?? '');
+    if (secret.length < 8 || secret.length > 128) {
+      throw new HttpError(400, 'Clave inválida (mínimo 8 caracteres).');
+    }
+    return secret;
+  }
+
+  function changePassword(ctx, payload = {}, request) {
+    const user = db.get('SELECT * FROM admin_users WHERE id = ?', [
+      ctx.userId,
+    ]);
+    if (!user) {
+      throw new HttpError(404, 'Usuario no encontrado.');
+    }
+    if (
+      !verifySecret(String(payload?.currentPassword ?? ''), user.password_hash)
+    ) {
+      throw new HttpError(403, 'Clave actual incorrecta.');
+    }
+    const secret = validUserPassword(payload?.newPassword);
+    const currentHash = hashToken(bearerToken(request));
+    db.transaction(() => {
+      db.run('UPDATE admin_users SET password_hash = ? WHERE id = ?', [
+        hashSecret(secret),
+        user.id,
+      ]);
+      db.run(
+        'DELETE FROM admin_sessions WHERE user_id = ? AND token_hash <> ?',
+        [user.id, currentHash],
+      );
+    });
+    return { ok: true };
+  }
+
+  function resetUserPassword(userId, password) {
+    const user = db.get('SELECT * FROM admin_users WHERE id = ?', [userId]);
+    if (!user) {
+      throw new HttpError(404, 'Usuario no encontrado.');
+    }
+    const secret = validUserPassword(password);
+    db.transaction(() => {
+      db.run('UPDATE admin_users SET password_hash = ? WHERE id = ?', [
+        hashSecret(secret),
+        user.id,
+      ]);
+      db.run('DELETE FROM admin_sessions WHERE user_id = ?', [user.id]);
+    });
+    return publicAdminUser(
+      db.get('SELECT * FROM admin_users WHERE id = ?', [user.id]),
+    );
+  }
+
+  function setUserDisabled(userId, disabled) {
+    const user = db.get('SELECT * FROM admin_users WHERE id = ?', [userId]);
+    if (!user) {
+      throw new HttpError(404, 'Usuario no encontrado.');
+    }
+    const disabledAt = disabled ? user.disabled_at || isoNow() : null;
+    db.transaction(() => {
+      db.run('UPDATE admin_users SET disabled_at = ? WHERE id = ?', [
+        disabledAt,
+        user.id,
+      ]);
+      if (disabled) {
+        db.run('DELETE FROM admin_sessions WHERE user_id = ?', [user.id]);
+      }
+    });
+    return publicAdminUser(
+      db.get('SELECT * FROM admin_users WHERE id = ?', [user.id]),
+    );
+  }
+
+  function revokeUserSessions(userId) {
+    const user = db.get('SELECT * FROM admin_users WHERE id = ?', [userId]);
+    if (!user) {
+      throw new HttpError(404, 'Usuario no encontrado.');
+    }
+    const result = db.run('DELETE FROM admin_sessions WHERE user_id = ?', [
+      user.id,
+    ]);
+    return { ok: true, revoked: result };
+  }
+
   function createUser({
     username,
     password,
@@ -1532,6 +1616,21 @@ export function createStore({
     return removeUserFleet(userId, fleetId);
   }
 
+  function adminResetUserPassword(ctx, userId, password) {
+    assertPlatform(ctx);
+    return resetUserPassword(userId, password);
+  }
+
+  function adminSetUserDisabled(ctx, userId, disabled) {
+    assertPlatform(ctx);
+    return setUserDisabled(userId, disabled === true || disabled === 'true');
+  }
+
+  function adminRevokeUserSessions(ctx, userId) {
+    assertPlatform(ctx);
+    return revokeUserSessions(userId);
+  }
+
   ensureFleet();
 
   if (platformAdminUsername && platformAdminPassword) {
@@ -1569,6 +1668,10 @@ export function createStore({
     logoutUser,
     authenticateUser,
     userSnapshot,
+    changePassword,
+    resetUserPassword,
+    setUserDisabled,
+    revokeUserSessions,
     listFleetsFor: accessibleFleets,
     listFleets,
     createFleet,
@@ -1582,6 +1685,9 @@ export function createStore({
     adminCreateUser,
     adminAssignUserFleet,
     adminRemoveUserFleet,
+    adminResetUserPassword,
+    adminSetUserDisabled,
+    adminRevokeUserSessions,
     monitorSnapshot,
     close: () => db.close(),
   };

@@ -90,3 +90,69 @@ test('sin URL configurada falla con error de cliente', async () => {
     (error) => error instanceof DashboardApiError && error.status === 0,
   );
 });
+
+test('changePassword envía claves actual y nueva', async () => {
+  const original = globalThis.fetch;
+  let captured = null;
+  globalThis.fetch = async (url, init) => {
+    captured = { url, init };
+    return jsonResponse(200, { ok: true });
+  };
+  try {
+    const api = new DashboardApi({ baseUrl: 'https://x', token: 'tok' });
+    await api.changePassword('actual', 'nueva-123');
+    assert.equal(captured.url, 'https://x/v1/auth/password');
+    assert.equal(
+      captured.init.body,
+      JSON.stringify({ currentPassword: 'actual', newPassword: 'nueva-123' }),
+    );
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('operaciones admin arman URLs y bodies', async () => {
+  const original = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return jsonResponse(200, { ok: true });
+  };
+  try {
+    const api = new DashboardApi({ baseUrl: 'https://x', token: 'tok' });
+    await api.adminListFleets();
+    await api.adminListUsers();
+    await api.adminCreateFleet({ id: 'barco', name: 'Barco', code: 'abc' });
+    await api.adminCreateUser({
+      username: 'capitan',
+      password: 'clave-123',
+      role: 'fleet_admin',
+      fleetIds: ['barco'],
+    });
+    await api.adminAssignUserFleet('u-1', 'barco');
+    await api.adminRemoveUserFleet('u-1', 'barco');
+    await api.adminResetUserPassword('u 1', 'reset-123');
+    await api.adminSetUserDisabled('u-1', true);
+    await api.adminRevokeUserSessions('u-1');
+
+    assert.deepEqual(
+      calls.map((call) => call.url),
+      [
+        'https://x/v1/platform/fleets',
+        'https://x/v1/platform/users',
+        'https://x/v1/platform/fleets',
+        'https://x/v1/platform/users',
+        'https://x/v1/platform/users/u-1/fleets',
+        'https://x/v1/platform/users/u-1/fleets/barco',
+        'https://x/v1/platform/users/u%201/password',
+        'https://x/v1/platform/users/u-1/disabled',
+        'https://x/v1/platform/users/u-1/sessions/revoke',
+      ],
+    );
+    assert.equal(calls[5].init.method, 'DELETE');
+    assert.equal(calls[7].init.body, JSON.stringify({ disabled: true }));
+    assert.equal(calls[8].init.body, '{}');
+  } finally {
+    globalThis.fetch = original;
+  }
+});

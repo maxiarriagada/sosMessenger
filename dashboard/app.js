@@ -18,6 +18,7 @@ const state = {
   timer: null,
   loading: false,
   map: null,
+  adminFleets: [],
 };
 
 const dom = {
@@ -30,8 +31,29 @@ const dom = {
   loginSubmit: document.getElementById('login-submit'),
   appView: document.getElementById('app-view'),
   userLabel: document.getElementById('user-label'),
+  passwordButton: document.getElementById('password-button'),
+  adminButton: document.getElementById('admin-button'),
   logoutButton: document.getElementById('logout-button'),
   errorBanner: document.getElementById('error-banner'),
+  passwordPanel: document.getElementById('password-panel'),
+  passwordForm: document.getElementById('password-form'),
+  passwordError: document.getElementById('password-error'),
+  currentPassword: document.getElementById('current-password'),
+  newPassword: document.getElementById('new-password'),
+  confirmPassword: document.getElementById('confirm-password'),
+  adminPanel: document.getElementById('admin-panel'),
+  adminError: document.getElementById('admin-error'),
+  fleetForm: document.getElementById('fleet-form'),
+  fleetId: document.getElementById('fleet-id'),
+  fleetName: document.getElementById('fleet-name'),
+  fleetCode: document.getElementById('fleet-code'),
+  adminFleets: document.getElementById('admin-fleets'),
+  userForm: document.getElementById('user-form'),
+  userName: document.getElementById('user-name'),
+  userPassword: document.getElementById('user-password'),
+  userRole: document.getElementById('user-role'),
+  userFleets: document.getElementById('user-fleets'),
+  adminUsers: document.getElementById('admin-users'),
   fleetSelect: document.getElementById('fleet-select'),
   refreshButton: document.getElementById('refresh-button'),
   statusText: document.getElementById('status-text'),
@@ -42,14 +64,18 @@ const dom = {
 };
 
 function showLogin(message = '') {
+  closePanels();
   dom.appView.hidden = true;
   dom.loginView.hidden = false;
   dom.loginError.textContent = message;
   dom.password.value = '';
+  dom.adminButton.hidden = true;
+  setBanner('');
   dom.username.focus();
 }
 
 function showApp() {
+  closePanels();
   dom.loginView.hidden = true;
   dom.appView.hidden = false;
   state.map?.invalidate();
@@ -59,9 +85,43 @@ function setLoginError(message) {
   dom.loginError.textContent = message;
 }
 
-function setBanner(message) {
+function setBanner(message, kind = 'error') {
   dom.errorBanner.textContent = message;
   dom.errorBanner.hidden = !message;
+  dom.errorBanner.dataset.kind = kind;
+}
+
+function notice(message) {
+  setBanner(message, 'info');
+}
+
+function closePanels() {
+  dom.passwordPanel.hidden = true;
+  dom.adminPanel.hidden = true;
+  dom.passwordError.textContent = '';
+  dom.adminError.textContent = '';
+}
+
+function openPanel(name) {
+  closePanels();
+  if (name === 'password') {
+    dom.passwordForm.reset();
+    dom.passwordPanel.hidden = false;
+    dom.currentPassword.focus();
+    return;
+  }
+  if (name === 'admin') {
+    dom.adminPanel.hidden = false;
+    void loadAdmin();
+  }
+}
+
+function setPasswordError(message) {
+  dom.passwordError.textContent = message;
+}
+
+function setAdminError(message) {
+  dom.adminError.textContent = message;
 }
 
 function setBusy(busy) {
@@ -260,6 +320,222 @@ function renderView({ focus = false } = {}) {
   state.map?.render(view.positions, { focus });
 }
 
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) {
+    node.className = className;
+  }
+  if (text !== undefined && text !== null) {
+    node.textContent = String(text);
+  }
+  return node;
+}
+
+function renderAdminFleets(fleets) {
+  dom.adminFleets.textContent = '';
+  if (fleets.length === 0) {
+    dom.adminFleets.append(element('li', 'empty', 'Sin flotas.'));
+    return;
+  }
+  for (const fleet of fleets) {
+    const li = element('li');
+    const meta = element('div', 'meta');
+    meta.append(
+      element(
+        'strong',
+        '',
+        fleet.name ? `${fleet.id} · ${fleet.name}` : fleet.id,
+      ),
+      element('span', '', `revisión ${fleet.revision ?? 0}`),
+    );
+    li.append(meta);
+    dom.adminFleets.append(li);
+  }
+}
+
+async function runAdminAction(action, { reload = true } = {}) {
+  setAdminError('');
+  try {
+    await action();
+    if (reload) {
+      await loadAdmin();
+    }
+    notice('Cambio aplicado.');
+    return true;
+  } catch (error) {
+    setAdminError(error?.message || 'No se pudo aplicar el cambio.');
+    return false;
+  }
+}
+
+function renderAdminUsers(users) {
+  dom.adminUsers.textContent = '';
+  if (users.length === 0) {
+    dom.adminUsers.append(element('li', 'empty', 'Sin usuarios.'));
+    return;
+  }
+  const selfId = state.profile?.user?.id;
+  for (const user of users) {
+    const li = element('li');
+    const meta = element('div', 'meta');
+    meta.append(
+      element('strong', '', user.username),
+      element(
+        'span',
+        '',
+        `${user.role} · flotas: ${(user.fleets || []).join(', ') || '-'}${
+          user.disabledAt ? ' · deshabilitado' : ''
+        }`,
+      ),
+    );
+
+    const actions = element('div', 'actions');
+    const fleetSelect = element('select');
+    for (const fleet of state.adminFleets) {
+      const option = element('option', '', fleet.name || fleet.id);
+      option.value = fleet.id;
+      fleetSelect.append(option);
+    }
+    const assign = element('button', 'ghost', 'Asignar');
+    assign.type = 'button';
+    assign.disabled = state.adminFleets.length === 0;
+    assign.addEventListener('click', () => {
+      const fleetId = fleetSelect.value;
+      if (!fleetId) {
+        return;
+      }
+      void runAdminAction(() =>
+        state.api.adminAssignUserFleet(user.id, fleetId),
+      );
+    });
+
+    const reset = element('button', 'ghost', 'Nueva clave');
+    reset.type = 'button';
+    reset.addEventListener('click', () => {
+      const password = window.prompt(`Nueva clave para ${user.username}:`, '');
+      if (!password) {
+        return;
+      }
+      void (async () => {
+        const ok = await runAdminAction(
+          () => state.api.adminResetUserPassword(user.id, password),
+          { reload: user.id !== selfId },
+        );
+        if (ok && user.id === selfId) {
+          await handleUnauthorized();
+        }
+      })();
+    });
+
+    const toggle = element(
+      'button',
+      'ghost',
+      user.disabledAt ? 'Habilitar' : 'Deshabilitar',
+    );
+    toggle.type = 'button';
+    toggle.addEventListener('click', () => {
+      void (async () => {
+        const ok = await runAdminAction(
+          () => state.api.adminSetUserDisabled(user.id, !user.disabledAt),
+          { reload: user.id !== selfId },
+        );
+        if (ok && user.id === selfId && !user.disabledAt) {
+          await handleUnauthorized();
+        }
+      })();
+    });
+
+    const revoke = element('button', 'ghost', 'Revocar sesiones');
+    revoke.type = 'button';
+    revoke.addEventListener('click', () => {
+      void (async () => {
+        const ok = await runAdminAction(
+          () => state.api.adminRevokeUserSessions(user.id),
+          { reload: user.id !== selfId },
+        );
+        if (ok && user.id === selfId) {
+          await handleUnauthorized();
+        }
+      })();
+    });
+
+    actions.append(fleetSelect, assign, reset, toggle, revoke);
+    li.append(meta, actions);
+    dom.adminUsers.append(li);
+  }
+}
+
+async function loadAdmin() {
+  if (state.profile?.user?.role !== 'platform') {
+    return;
+  }
+  setAdminError('');
+  try {
+    const [fleets, users] = await Promise.all([
+      state.api.adminListFleets(),
+      state.api.adminListUsers(),
+    ]);
+    state.adminFleets = Array.isArray(fleets?.fleets) ? fleets.fleets : [];
+    renderAdminFleets(state.adminFleets);
+    renderAdminUsers(Array.isArray(users?.users) ? users.users : []);
+  } catch (error) {
+    setAdminError(error?.message || 'No se pudo cargar la administración.');
+  }
+}
+
+async function onPasswordSubmit(event) {
+  event.preventDefault();
+  setPasswordError('');
+  const currentPassword = dom.currentPassword.value;
+  const newPassword = dom.newPassword.value;
+  if (newPassword !== dom.confirmPassword.value) {
+    setPasswordError('Las nuevas claves no coinciden.');
+    return;
+  }
+  if (newPassword.length < 8) {
+    setPasswordError('La nueva clave debe tener al menos 8 caracteres.');
+    return;
+  }
+  try {
+    await state.api.changePassword(currentPassword, newPassword);
+    closePanels();
+    notice('Clave actualizada. Las otras sesiones fueron cerradas.');
+  } catch (error) {
+    setPasswordError(error?.message || 'No se pudo cambiar la clave.');
+  }
+}
+
+async function onFleetFormSubmit(event) {
+  event.preventDefault();
+  const payload = {
+    id: dom.fleetId.value.trim(),
+    name: dom.fleetName.value.trim(),
+    code: dom.fleetCode.value,
+  };
+  await runAdminAction(async () => {
+    await state.api.adminCreateFleet(payload);
+    dom.fleetForm.reset();
+  });
+}
+
+async function onUserFormSubmit(event) {
+  event.preventDefault();
+  const fleetIds = dom.userFleets.value
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean);
+  const payload = {
+    username: dom.userName.value.trim(),
+    password: dom.userPassword.value,
+    role: dom.userRole.value,
+    fleetIds,
+  };
+  await runAdminAction(async () => {
+    await state.api.adminCreateUser(payload);
+    dom.userForm.reset();
+  });
+}
+
 async function handleUnauthorized() {
   stopPolling();
   state.profile = null;
@@ -294,11 +570,13 @@ async function refresh({ focus = false } = {}) {
 
 async function startSession(profile) {
   state.profile = profile;
+  state.adminFleets = [];
   populateFleets(profile);
   const user = profile?.user;
   dom.userLabel.textContent = user
     ? `${user.username} · ${user.role}`
     : '';
+  dom.adminButton.hidden = user?.role !== 'platform';
   showApp();
   await refresh({ focus: true });
 }
@@ -356,6 +634,14 @@ async function init() {
 
   dom.loginForm.addEventListener('submit', onLoginSubmit);
   dom.logoutButton.addEventListener('click', onLogout);
+  dom.passwordButton.addEventListener('click', () => openPanel('password'));
+  dom.adminButton.addEventListener('click', () => openPanel('admin'));
+  dom.passwordForm.addEventListener('submit', onPasswordSubmit);
+  dom.fleetForm.addEventListener('submit', onFleetFormSubmit);
+  dom.userForm.addEventListener('submit', onUserFormSubmit);
+  for (const button of document.querySelectorAll('[data-close]')) {
+    button.addEventListener('click', closePanels);
+  }
   dom.fleetSelect.addEventListener('change', onFleetChange);
   dom.refreshButton.addEventListener('click', onRefresh);
   document.addEventListener('visibilitychange', () => {

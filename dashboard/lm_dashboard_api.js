@@ -200,4 +200,68 @@ export class DashboardApi {
     const suffix = params.toString() ? `?${params.toString()}` : '';
     return this.request(`/v1/monitor${suffix}`);
   }
+
+  async changePassword(currentPassword, newPassword) {
+    return this.request('/v1/auth/password', {
+      method: 'POST',
+      body: { currentPassword, newPassword },
+    });
+  }
+
+  async adminListFleets() {
+    return this.request('/v1/platform/fleets');
+  }
+
+  async adminCreateFleet(payload) {
+    return this.request('/v1/platform/fleets', {
+      method: 'POST',
+      body: payload,
+    });
+  }
+
+  async adminListUsers() {
+    return this.request('/v1/platform/users');
+  }
+
+  async adminCreateUser(payload) {
+    return this.request('/v1/platform/users', {
+      method: 'POST',
+      body: payload,
+    });
+  }
+
+  async adminAssignUserFleet(userId, fleetId) {
+    return this.request(
+      `/v1/platform/users/${encodeURIComponent(userId)}/fleets`,
+      { method: 'POST', body: { fleetId } },
+    );
+  }
+
+  async adminRemoveUserFleet(userId, fleetId) {
+    return this.request(
+      `/v1/platform/users/${encodeURIComponent(userId)}/fleets/${encodeURIComponent(fleetId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  async adminResetUserPassword(userId, password) {
+    return this.request(
+      `/v1/platform/users/${encodeURIComponent(userId)}/password`,
+      { method: 'POST', body: { password } },
+    );
+  }
+
+  async adminSetUserDisabled(userId, disabled) {
+    return this.request(
+      `/v1/platform/users/${encodeURIComponent(userId)}/disabled`,
+      { method: 'POST', body: { disabled } },
+    );
+  }
+
+  async adminRevokeUserSessions(userId) {
+    return this.request(
+      `/v1/platform/users/${encodeURIComponent(userId)}/sessions/revoke`,
+      { method: 'POST', body: {} },
+    );
+  }
 }

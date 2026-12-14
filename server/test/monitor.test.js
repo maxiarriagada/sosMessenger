@@ -214,3 +214,143 @@ test('multi-flota: scopes, monitor y nombres', async (t) => {
   );
   assert.equal(usersForbidden.status, 403);
 });
+
+test('cambio de clave, reset, deshabilitación y revocación de sesiones', async (t) => {
+  const { app } = await setup(t);
+  const platform = await login(app, 'platform', 'plataforma-123');
+
+  const wrongCurrent = await authed(
+    app,
+    'POST',
+    '/v1/auth/password',
+    platform.body.token,
+    { currentPassword: 'incorrecta', newPassword: 'nueva-clave-123' },
+  );
+  assert.equal(wrongCurrent.status, 403);
+
+  const changed = await authed(
+    app,
+    'POST',
+    '/v1/auth/password',
+    platform.body.token,
+    {
+      currentPassword: 'plataforma-123',
+      newPassword: 'nueva-clave-123',
+    },
+  );
+  assert.equal(changed.status, 200);
+
+  const stillValid = await authed(
+    app,
+    'GET',
+    '/v1/auth/me',
+    platform.body.token,
+  );
+  assert.equal(stillValid.status, 200);
+
+  const oldLogin = await login(app, 'platform', 'plataforma-123');
+  assert.equal(oldLogin.status, 401);
+  const newLogin = await login(app, 'platform', 'nueva-clave-123');
+  assert.equal(newLogin.status, 200);
+
+  const created = await authed(
+    app,
+    'POST',
+    '/v1/platform/users',
+    newLogin.body.token,
+    {
+      username: 'capitan',
+      password: 'capitan-123',
+      role: 'fleet_admin',
+      fleetIds: ['test'],
+    },
+  );
+  assert.equal(created.status, 200);
+
+  const captain = await login(app, 'capitan', 'capitan-123');
+  assert.equal(captain.status, 200);
+
+  const reset = await authed(
+    app,
+    'POST',
+    `/v1/platform/users/${created.body.user.id}/password`,
+    newLogin.body.token,
+    { password: 'reseteada-123' },
+  );
+  assert.equal(reset.status, 200);
+
+  const revokedByReset = await authed(
+    app,
+    'GET',
+    '/v1/auth/me',
+    captain.body.token,
+  );
+  assert.equal(revokedByReset.status, 401);
+
+  const resetLogin = await login(app, 'capitan', 'reseteada-123');
+  assert.equal(resetLogin.status, 200);
+
+  const disabled = await authed(
+    app,
+    'POST',
+    `/v1/platform/users/${created.body.user.id}/disabled`,
+    newLogin.body.token,
+    { disabled: true },
+  );
+  assert.equal(disabled.status, 200);
+  assert.ok(disabled.body.user.disabledAt);
+
+  const disabledMe = await authed(
+    app,
+    'GET',
+    '/v1/auth/me',
+    resetLogin.body.token,
+  );
+  assert.equal(disabledMe.status, 401);
+  assert.equal((await login(app, 'capitan', 'reseteada-123')).status, 401);
+
+  const enabled = await authed(
+    app,
+    'POST',
+    `/v1/platform/users/${created.body.user.id}/disabled`,
+    newLogin.body.token,
+    { disabled: false },
+  );
+  assert.equal(enabled.status, 200);
+  assert.equal(enabled.body.user.disabledAt, null);
+
+  const reenabledLogin = await login(app, 'capitan', 'reseteada-123');
+  assert.equal(reenabledLogin.status, 200);
+
+  const revoked = await authed(
+    app,
+    'POST',
+    `/v1/platform/users/${created.body.user.id}/sessions/revoke`,
+    newLogin.body.token,
+  );
+  assert.equal(revoked.status, 200);
+  assert.ok(revoked.body.revoked >= 1);
+
+  const afterRevoke = await authed(
+    app,
+    'GET',
+    '/v1/auth/me',
+    reenabledLogin.body.token,
+  );
+  assert.equal(afterRevoke.status, 401);
+
+  const freshLogin = await login(app, 'capitan', 'reseteada-123');
+  assert.equal(freshLogin.status, 200);
+  const ownChange = await authed(
+    app,
+    'POST',
+    '/v1/auth/password',
+    freshLogin.body.token,
+    {
+      currentPassword: 'reseteada-123',
+      newPassword: 'propia-123',
+    },
+  );
+  assert.equal(ownChange.status, 200);
+  assert.equal((await login(app, 'capitan', 'propia-123')).status, 200);
+});

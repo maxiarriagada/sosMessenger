@@ -67,6 +67,10 @@ function printUsage() {
   node scripts/lm-admin.js list-users
   node scripts/lm-admin.js assign-fleet <usuario|userId> <fleet-id>
   node scripts/lm-admin.js remove-fleet <usuario|userId> <fleet-id>
+  node scripts/lm-admin.js reset-password <usuario|userId> <clave>
+  node scripts/lm-admin.js disable-user <usuario|userId>
+  node scripts/lm-admin.js enable-user <usuario|userId>
+  node scripts/lm-admin.js revoke-sessions <usuario|userId>
 
 Variables: FLEET_CODE (obligatoria), FLEET_ID, DB_FILE,
 PLATFORM_ADMIN_USERNAME, PLATFORM_ADMIN_PASSWORD`);
@@ -204,6 +208,27 @@ try {
         ? store.adminAssignUserFleet(adminCtx, userId, fleetId)
         : store.adminRemoveUserFleet(adminCtx, userId, fleetId);
     printUser(user);
+  } else if (command === 'reset-password') {
+    const userId = resolveUserId(args[1]);
+    const password = String(args[2] ?? '');
+    if (!userId || !password) {
+      throw new Error('Uso: reset-password <usuario|userId> <clave>.');
+    }
+    printUser(store.adminResetUserPassword(adminCtx, userId, password));
+  } else if (command === 'disable-user' || command === 'enable-user') {
+    const userId = resolveUserId(args[1]);
+    if (!userId) {
+      throw new Error(`Uso: ${command} <usuario|userId>.`);
+    }
+    printUser(
+      store.adminSetUserDisabled(adminCtx, userId, command === 'disable-user'),
+    );
+  } else if (command === 'revoke-sessions') {
+    const userId = resolveUserId(args[1]);
+    if (!userId) {
+      throw new Error('Uso: revoke-sessions <usuario|userId>.');
+    }
+    console.log(store.adminRevokeUserSessions(adminCtx, userId));
   } else {
     printUsage();
     process.exitCode = 1;

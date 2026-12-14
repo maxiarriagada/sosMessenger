@@ -58,6 +58,12 @@
           <span class="muted">Panel de flotas</span>
         </div>
         <div class="topbar-right">
+          <button id="password-button" type="button" class="ghost">
+            Cambiar clave
+          </button>
+          <button id="admin-button" type="button" class="ghost" hidden>
+            Administrar
+          </button>
           <span id="user-label" class="muted"></span>
           <button id="logout-button" type="button" class="ghost">Salir</button>
         </div>
@@ -111,6 +117,75 @@
           </section>
         </div>
       </main>
+    </div>
+
+    <div id="password-panel" class="overlay" hidden>
+      <form id="password-form" class="modal card">
+        <h2>Cambiar clave</h2>
+        <label>
+          Clave actual
+          <input id="current-password" type="password" required />
+        </label>
+        <label>
+          Nueva clave
+          <input id="new-password" type="password" minlength="8" required />
+        </label>
+        <label>
+          Repetir nueva clave
+          <input id="confirm-password" type="password" minlength="8" required />
+        </label>
+        <p id="password-error" class="error" role="alert"></p>
+        <div class="modal-actions">
+          <button type="button" class="ghost" data-close="password-panel">
+            Cancelar
+          </button>
+          <button type="submit">Guardar</button>
+        </div>
+      </form>
+    </div>
+
+    <div id="admin-panel" class="overlay" hidden>
+      <div class="modal admin-modal">
+        <div class="modal-header">
+          <h2>Administración</h2>
+          <button type="button" class="ghost" data-close="admin-panel">
+            Cerrar
+          </button>
+        </div>
+        <p id="admin-error" class="error" role="alert"></p>
+
+        <section>
+          <h3>Flotas</h3>
+          <form id="fleet-form" class="inline-form">
+            <input id="fleet-id" placeholder="id" required />
+            <input id="fleet-name" placeholder="nombre" />
+            <input id="fleet-code" placeholder="código secreto" required />
+            <button type="submit">Crear</button>
+          </form>
+          <ul id="admin-fleets" class="admin-list"></ul>
+        </section>
+
+        <section>
+          <h3>Usuarios</h3>
+          <form id="user-form" class="inline-form">
+            <input id="user-name" placeholder="usuario" required />
+            <input
+              id="user-password"
+              type="password"
+              placeholder="clave"
+              minlength="8"
+              required
+            />
+            <select id="user-role">
+              <option value="fleet_admin">fleet_admin</option>
+              <option value="platform">platform</option>
+            </select>
+            <input id="user-fleets" placeholder="flotas (id,id)" />
+            <button type="submit">Crear</button>
+          </form>
+          <ul id="admin-users" class="admin-list"></ul>
+        </section>
+      </div>
     </div>
 
     <script src="./vendor/leaflet/leaflet.js"></script>

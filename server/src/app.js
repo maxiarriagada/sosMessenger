@@ -137,6 +137,11 @@ export async function buildServer({
     store.logoutUser(request),
   );
 
+  app.post('/v1/auth/password', async (request) => {
+    const ctx = store.authenticateUser(request);
+    return store.changePassword(ctx, request.body || {}, request);
+  });
+
   app.get('/v1/auth/me', async (request) => {
     const ctx = store.authenticateUser(request);
     return store.userSnapshot(ctx);
@@ -195,6 +200,33 @@ export async function buildServer({
         request.params.fleetId,
       ),
     };
+  });
+
+  app.post('/v1/platform/users/:userId/password', async (request) => {
+    const ctx = store.authenticateUser(request);
+    return {
+      user: store.adminResetUserPassword(
+        ctx,
+        request.params.userId,
+        request.body?.password,
+      ),
+    };
+  });
+
+  app.post('/v1/platform/users/:userId/disabled', async (request) => {
+    const ctx = store.authenticateUser(request);
+    return {
+      user: store.adminSetUserDisabled(
+        ctx,
+        request.params.userId,
+        request.body?.disabled,
+      ),
+    };
+  });
+
+  app.post('/v1/platform/users/:userId/sessions/revoke', async (request) => {
+    const ctx = store.authenticateUser(request);
+    return store.adminRevokeUserSessions(ctx, request.params.userId);
   });
 
   return app;
