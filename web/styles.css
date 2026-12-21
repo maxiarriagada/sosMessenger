@@ -1543,9 +1543,9 @@ body.map-controls-hidden .map-expand-btn {
 }
 
 .nav-btn-sos {
-  border-color: rgba(255, 107, 107, 0.55);
-  background: linear-gradient(135deg, rgba(255, 107, 107, 0.28), rgba(214, 69, 69, 0.16));
-  color: #ffd9d9;
+  border-color: transparent;
+  background: transparent;
+  color: #ff6b6b;
 }
 
 .nav-btn-sos:disabled {
@@ -1560,8 +1560,8 @@ body.map-controls-hidden .map-expand-btn {
 }
 
 .nav-btn-mob {
-  border-color: rgba(61, 220, 151, 0.42);
-  background: linear-gradient(135deg, rgba(61, 220, 151, 0.2), rgba(36, 52, 71, 0.9));
+  border-color: transparent;
+  background: transparent;
   color: var(--accent);
 }
 
